@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { View, Text, StyleSheet, ScrollView, TouchableOpacity, Switch } from 'react-native';
 import { OrganizationCard } from '../components/OrganizationCard';
+import { DeleteAccountDialog } from '../components/DeleteAccountDialog';
 import { Organization } from '../types/auth';
 import { colors } from '../theme/colors';
 import { spacing, borderRadius } from '../theme/spacing';
@@ -25,6 +26,8 @@ export interface ProfileScreenProps {
   onRegenerateInvite?: () => Promise<void>;
   /** Desbloqueio por biometria (só aparece se o aparelho suportar). */
   biometric?: { enabled: boolean; onChange: (enabled: boolean) => void };
+  /** Exclusão de conta (pede a senha). Rejeita com Error amigável se falhar. */
+  onDeleteAccount?: (password: string) => Promise<void>;
 }
 
 /** A janela de "Desfazer" vence com o tempo: re-renderiza periodicamente. */
@@ -57,8 +60,10 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
   organization,
   onRegenerateInvite,
   biometric,
+  onDeleteAccount,
 }) => {
   const { confirm } = useFeedback();
+  const [deleteOpen, setDeleteOpen] = useState(false);
   const [, setTick] = useState(0);
   useEffect(() => {
     const id = setInterval(() => setTick((t) => t + 1), UNDO_REFRESH_MS);
@@ -219,6 +224,25 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
           style={styles.logoutBtn}
           testID="logout-btn"
         />
+
+        {onDeleteAccount && (
+          <>
+            <TouchableOpacity
+              onPress={() => setDeleteOpen(true)}
+              style={styles.deleteAccountBtn}
+              accessibilityRole="button"
+              testID="delete-account-btn"
+            >
+              <Text style={styles.deleteAccountText}>Excluir minha conta</Text>
+            </TouchableOpacity>
+            <DeleteAccountDialog
+              visible={deleteOpen}
+              ongName={user.ongName}
+              onConfirm={onDeleteAccount}
+              onCancel={() => setDeleteOpen(false)}
+            />
+          </>
+        )}
       </ScrollView>
     </View>
   );
@@ -402,6 +426,19 @@ const styles = StyleSheet.create({
     fontSize: 12,
     color: colors.outline,
     paddingVertical: 8,
+  },
+  deleteAccountBtn: {
+    alignSelf: 'center',
+    minHeight: 44,
+    justifyContent: 'center',
+    paddingHorizontal: spacing.md,
+    marginTop: spacing.sm,
+  },
+  deleteAccountText: {
+    fontSize: 14,
+    fontWeight: '600',
+    color: colors.error,
+    textDecorationLine: 'underline',
   },
   logoutBtn: {
     marginTop: spacing.sm,

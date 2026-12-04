@@ -121,7 +121,9 @@ Na barra lateral, navegue até **Conteúdo do app** e complete os itens obrigat�
    - É obrigatório fornecer uma URL pública contendo a política de privacidade (pode ser uma página no GitHub Pages ou Notion). Ela deve cobrir os itens acima — inclusive os dados de beneficiários (LGPD) — e explicar como pedir a exclusão.
 7. **Exclusão de conta (obrigatório para apps com cadastro):**
    - A Play exige que o usuário consiga pedir a exclusão da conta **dentro do app** e também por um **link na web** informado no formulário de Segurança dos dados.
-   - ⚠️ O app ainda **não tem** essa opção: é preciso implementá-la antes de enviar para produção (ex.: botão "Excluir minha conta" no Perfil + página web com instruções/formulário).
+   - **No app:** Perfil → "Excluir minha conta" (pede a senha). Requer a migração `20261206000000_excluir_conta.sql` aplicada no Supabase de produção.
+   - **Na web:** ainda falta publicar uma página (pode ficar junto da política de privacidade) explicando como excluir pelo app e como pedir a exclusão sem o app — por exemplo, por um e-mail de contato da equipe, que então exclui o usuário em *Supabase → Authentication → Users*. Informe a URL dessa página no formulário de Segurança dos dados.
+   - O que é apagado: login, nome e e-mail. O histórico do estoque da ONG é mantido para auditoria, como "Conta excluída". Se a pessoa era a única da ONG, a ONG e o estoque também são apagados. Declare isso na página.
 
 ---
 

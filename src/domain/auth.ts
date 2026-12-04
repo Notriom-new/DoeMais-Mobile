@@ -87,6 +87,17 @@ async function saveUsers(users: StoredUser[]): Promise<void> {
   usersCache = users;
 }
 
+/** Perfis cadastrados no aparelho (sem senha). */
+export async function listLocalProfiles(): Promise<UserProfile[]> {
+  return (await loadUsers()).map(toProfile);
+}
+
+/** Remove uma conta local (exclusão de conta). */
+export async function removeLocalUser(id: string): Promise<void> {
+  const users = await loadUsers();
+  await saveUsers(users.filter((u) => u.id !== id));
+}
+
 /** Apenas para testes: descarta o cache em memória. */
 export function __resetAuthCacheForTests(): void {
   usersCache = null;

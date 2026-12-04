@@ -278,6 +278,9 @@ const MainNavigator: React.FC = () => {
                 : undefined
             }
             onLogout={auth.logout}
+            onDeleteAccount={async (password) => {
+              await auth.deleteAccount(password);
+            }}
           />
         )}
       </View>

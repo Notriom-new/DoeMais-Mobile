@@ -209,6 +209,37 @@ it('ficha do item leva à saída já com o item escolhido', async () => {
     );
   });
 
+  it('exclui a conta pelo perfil depois de conferir a senha', async () => {
+    renderApp();
+    fireEvent.changeText(
+      await screen.findByPlaceholderText('coordenador@esperancaviva.org'),
+      'voluntario@doemais.org'
+    );
+    fireEvent.changeText(screen.getByPlaceholderText('••••••••••••'), 'doemais2026');
+    fireEvent.press(screen.getByText('Entrar no Sistema'));
+    await screen.findByText('Inventário Central');
+
+    fireEvent.press(screen.getByTestId('header-profile-button'));
+    fireEvent.press(await screen.findByTestId('delete-account-btn'));
+    fireEvent.changeText(screen.getByTestId('delete-account-password'), 'errada');
+    fireEvent.press(screen.getByTestId('delete-account-confirm'));
+    expect(await screen.findByText('Senha incorreta.')).toBeTruthy();
+
+    fireEvent.changeText(screen.getByTestId('delete-account-password'), 'doemais2026');
+    fireEvent.press(screen.getByTestId('delete-account-confirm'));
+
+    expect(await screen.findByText('Acesse sua conta')).toBeTruthy();
+    expect(screen.getByText('Sua conta foi excluída.')).toBeTruthy();
+
+    fireEvent.changeText(
+      screen.getByPlaceholderText('coordenador@esperancaviva.org'),
+      'voluntario@doemais.org'
+    );
+    fireEvent.changeText(screen.getByPlaceholderText('••••••••••••'), 'doemais2026');
+    fireEvent.press(screen.getByText('Entrar no Sistema'));
+    expect(await screen.findByText(/Credenciais inválidas/)).toBeTruthy();
+  });
+
   it('coordenação vê o código de convite da ONG no perfil', async () => {
     renderApp();
     await login();

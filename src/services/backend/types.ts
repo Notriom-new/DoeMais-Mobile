@@ -30,6 +30,19 @@ export interface OrganizationSignUpInput {
   responsible: { name: string; email: string; password: string };
 }
 
+export interface DeleteAccountResult {
+  /** A pessoa era a única da ONG: a ONG e o estoque também foram apagados. */
+  orgDeleted: boolean;
+}
+
+/** Nome que fica no histórico no lugar de quem excluiu a conta. */
+export const DELETED_ACCOUNT_NAME = 'Conta excluída';
+
+export const WRONG_PASSWORD = 'Senha incorreta.';
+
+export const LAST_COORDINATOR_ERROR =
+  'Você é a única pessoa na coordenação desta ONG. Antes de excluir a conta, outra pessoa precisa assumir a coordenação.';
+
 export interface AuthBackend {
   mode: BackendMode;
   /** Recuperação de senha e confirmação por e-mail só existem com servidor. */
@@ -54,6 +67,12 @@ export interface AuthBackend {
   confirmPasswordReset(email: string, code: string, newPassword: string): Promise<UserProfile>;
   /** Reenvia o e-mail de confirmação de cadastro. */
   resendConfirmation(email: string): Promise<void>;
+  /**
+   * Exclui a conta depois de conferir a senha. O histórico do estoque fica sem o nome
+   * da pessoa; se ela era a única da ONG, a ONG e o estoque também são apagados.
+   * Recusa se ela for a única da coordenação e ainda houver outros membros.
+   */
+  deleteAccount(user: UserProfile, password: string): Promise<DeleteAccountResult>;
   /**
    * Avisa quando o servidor encerrou a sessão (token expirado/revogado, senha trocada
    * em outro aparelho). Retorna a função de cancelamento.

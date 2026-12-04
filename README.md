@@ -48,6 +48,7 @@ Cada módulo e regra foi desenvolvido estritamente seguindo o ciclo:
 - ✅ **Biometria opcional**: depois do login (com "lembrar" ligado) o app pergunta se quer entrar com digital/rosto; a escolha pode ser mudada no Perfil. Ativada, o app pede a biometria ao abrir e ao voltar depois de **5 minutos** em segundo plano (`UnlockScreen`, com "Usar outra conta").
 - ✅ Após 5 tentativas erradas o login fica bloqueado por 30 s.
 - ✅ Sair da conta apaga do aparelho a cópia offline do estoque (que tem nomes de beneficiários).
+- ✅ **Excluir minha conta** (Perfil), pedindo a senha: apaga login e perfil; as movimentações continuam no histórico da ONG como "Conta excluída". Se era a última pessoa da ONG, a ONG e o estoque também são apagados. A única pessoa da coordenação não pode sair enquanto houver outros membros (alguém precisa assumir antes). Exigência da Play Store e direito do titular na LGPD; mesmas regras no app (`local.ts`) e no banco (`delete_my_account`).
 - ✅ Com Supabase: confirmação de e-mail com botão **"Reenviar e-mail de confirmação"**, **recuperação de senha por código** (6 dígitos por e-mail), aviso "Sua sessão expirou" quando o servidor encerra a sessão, e **abertura sem internet** usando o perfil salvo no último login.
 
 ### 2.1 Cadastro de ONG com CNPJ e convite de voluntários (`src/domain/organization.ts`)
@@ -114,6 +115,7 @@ O app escolhe o backend sozinho (`src/services/backend/index.ts`):
 2. Rode as migrações **em ordem** — cole no **SQL Editor** ou use `supabase db push` com a CLI:
    - `supabase/migrations/20261204000000_init.sql`: tabelas, políticas RLS por ONG, funções de estoque e uma ONG inicial;
    - `supabase/migrations/20261205000000_ong_cnpj_convites.sql`: CNPJ e dados da ONG, códigos de convite, cadastro de ONG pelo app, fotos dos itens. Também tira a leitura anônima da tabela `organizations` (voluntários entram por convite).
+   - `supabase/migrations/20261206000000_excluir_conta.sql`: função `delete_my_account` (exclusão de conta pelo app).
    - Veja o código de convite da ONG inicial com `select name, invite_code from public.organizations;`.
 3. Copie `.env.example` para `.env` e preencha URL e *anon key* (Project Settings → API). Reinicie o `expo start`.
 4. **Recuperação de senha por código:** em Authentication → Email Templates → *Reset Password*, inclua `{{ .Token }}` no corpo do e-mail (ex.: `Seu código: {{ .Token }}`). Sem isso o e-mail só traz um link, que o app não usa.
@@ -145,6 +147,7 @@ src/
 │   ├── Button.tsx       # Botão padrão com animação ao toque e estado de carregamento
 │   ├── Card.tsx         # Cartão com elevação e bordas Slate 200
 │   ├── ConfirmDialog.tsx # Diálogo de confirmação (variante destrutiva)
+│   ├── DeleteAccountDialog.tsx # Exclusão de conta (pede a senha)
 │   ├── Header.tsx       # Barra superior com logo DoeMais
 │   ├── Input.tsx        # Campo de entrada com rótulo, ícones e validação
 │   ├── ItemDetailSheet.tsx # Ficha do item (foto, saldo, movimentações, atalhos)

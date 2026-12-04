@@ -8,7 +8,9 @@ import {
   authenticateUser,
   DEFAULT_ONG_NAME,
   isEmailRegistered,
+  listLocalProfiles,
   registerUser,
+  removeLocalUser,
   validateRegisterForm,
 } from '../../domain/auth';
 import {
@@ -31,7 +33,15 @@ import {
   writeJSONStrict,
 } from '../storage';
 import { deletePhoto, isDataUri, persistPhoto } from '../photoStore';
-import { AuthBackend, Backend, InventoryBackend, InventorySnapshot } from './types';
+import {
+  AuthBackend,
+  Backend,
+  DELETED_ACCOUNT_NAME,
+  InventoryBackend,
+  InventorySnapshot,
+  LAST_COORDINATOR_ERROR,
+  WRONG_PASSWORD,
+} from './types';
 
 /** Máximo de movimentações guardadas no histórico local. */
 const MAX_MOVEMENTS = 500;
@@ -257,6 +267,49 @@ export function createLocalAuth(): AuthBackend {
 
     onSessionEnded() {
       return () => {}; // a sessão local só termina pelo próprio usuário
+    },
+
+    async deleteAccount(user, password) {
+      try {
+        await authenticateUser(user.email, password);
+      } catch {
+        throw new Error(WRONG_PASSWORD);
+      }
+
+      const others = (await listLocalProfiles()).filter(
+        (p) => p.ongId === user.ongId && p.id !== user.id
+      );
+      const isCoordinator = user.role !== 'VOLUNTEER';
+      if (isCoordinator && others.length > 0 && !others.some((p) => p.role !== 'VOLUNTEER')) {
+        throw new Error(LAST_COORDINATOR_ERROR);
+      }
+
+      const key = inventoryKey(user.ongId);
+      const saved = await readJSONStrict<InventorySnapshot>(key);
+      const orgDeleted = others.length === 0;
+
+      if (orgDeleted) {
+        // Última pessoa da ONG: apaga a ONG, o estoque e as fotos.
+        await saveOrganizations((await loadOrganizations()).filter((o) => o.id !== user.ongId));
+        await removeLocalUser(user.id);
+        await removeKey(key);
+        for (const item of saved?.items ?? []) await deletePhoto(item.image);
+      } else {
+        // O histórico continua para a ONG, mas sem o nome de quem saiu.
+        if (saved) {
+          await writeJSONStrict(key, {
+            ...saved,
+            movements: saved.movements.map((m) =>
+              m.volunteerId === user.id
+                ? { ...m, volunteer: DELETED_ACCOUNT_NAME, volunteerId: undefined }
+                : m
+            ),
+          });
+        }
+        await removeLocalUser(user.id);
+      }
+      await removeKey(STORAGE_KEYS.session);
+      return { orgDeleted };
     },
   };
 }

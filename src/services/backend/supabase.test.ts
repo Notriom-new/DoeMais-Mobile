@@ -305,6 +305,57 @@ describe('Supabase — autenticação', () => {
     });
     expect(raw.auth.updateUser).toHaveBeenCalledWith({ password: 'novaSenha1' });
   });
+
+  describe('exclusão de conta', () => {
+    const ana = {
+      id: 'u1',
+      name: 'Ana',
+      email: 'ana@ong.org',
+      role: 'VOLUNTEER' as const,
+      ongId: 'org1',
+      ongName: 'ONG',
+    };
+
+    it('confere a senha, chama delete_my_account e encerra só a sessão local', async () => {
+      const { client, raw } = fakeClient();
+      raw.rpc.mockResolvedValue({ data: { org_deleted: true }, error: null });
+      raw.auth.signOut.mockResolvedValue({ error: null });
+
+      await expect(createSupabaseAuth(client).deleteAccount(ana, 'segredo123')).resolves.toEqual({
+        orgDeleted: true,
+      });
+      expect(raw.auth.signInWithPassword).toHaveBeenCalledWith({
+        email: 'ana@ong.org',
+        password: 'segredo123',
+      });
+      expect(raw.rpc).toHaveBeenCalledWith('delete_my_account');
+      expect(raw.auth.signOut).toHaveBeenCalledWith({ scope: 'local' });
+    });
+
+    it('senha errada não exclui nada', async () => {
+      const { client, raw } = fakeClient();
+      raw.auth.signInWithPassword.mockResolvedValue({
+        data: { user: null, session: null },
+        error: { message: 'Invalid login credentials' },
+      });
+      await expect(createSupabaseAuth(client).deleteAccount(ana, 'errada')).rejects.toThrow(
+        'Senha incorreta.'
+      );
+      expect(raw.rpc).not.toHaveBeenCalled();
+    });
+
+    it('repassa a recusa do banco (única pessoa na coordenação)', async () => {
+      const { client, raw } = fakeClient();
+      raw.rpc.mockResolvedValue({
+        data: null,
+        error: { message: 'Você é a única pessoa na coordenação desta ONG. Antes de excluir...' },
+      });
+      await expect(
+        createSupabaseAuth(client).deleteAccount({ ...ana, role: 'COORDINATOR' }, 'segredo123')
+      ).rejects.toThrow('outra pessoa precisa assumir a coordenação');
+      expect(raw.auth.signOut).not.toHaveBeenCalled();
+    });
+  });
 });
 
 describe('Supabase — estoque via funções do banco', () => {

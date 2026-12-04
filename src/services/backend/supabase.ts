@@ -27,7 +27,13 @@ import {
   validateOrganizationForm,
 } from '../../domain/organization';
 import { readJSON, removeKey, STORAGE_KEYS, writeJSON } from '../storage';
-import { AuthBackend, Backend, InventoryBackend } from './types';
+import {
+  AuthBackend,
+  Backend,
+  InventoryBackend,
+  LAST_COORDINATOR_ERROR,
+  WRONG_PASSWORD,
+} from './types';
 
 // ---------------------------------------------------------------------------
 // Mapeamento linhas do banco (snake_case) -> modelos do app (camelCase)
@@ -123,6 +129,7 @@ const ERROR_TRANSLATIONS: [RegExp, string][] = [
   [/token has expired or is invalid|otp.*(expired|invalid)/i, 'Código inválido ou expirado.'],
   [/jwt expired|refresh token/i, 'Sua sessão expirou. Entre novamente.'],
   [/código de convite inválido/i, 'Código de convite não encontrado. Confira com a coordenação da ONG.'],
+  [/única pessoa na coordenação/i, LAST_COORDINATOR_ERROR],
   [/database error saving new user/i,
     'Não foi possível concluir o cadastro. Confira o código de convite ou os dados da ONG.'],
   [/organizations_cnpj_key|já existe uma ong/i, 'Já existe uma ONG cadastrada com este CNPJ.'],
@@ -394,6 +401,20 @@ export function createSupabaseAuth(client: SupabaseClient): AuthBackend {
 
     async resendConfirmation(email) {
       unwrap(await client.auth.resend({ type: 'signup', email: email.trim().toLowerCase() }));
+    },
+
+    async deleteAccount(user, password) {
+      // Confere a senha antes de uma ação irreversível (o celular pode estar na mão de outra pessoa).
+      const check = await client.auth.signInWithPassword({ email: user.email, password });
+      if (check.error) {
+        const friendly = toFriendlyError(check.error);
+        throw /credenciais inválidas/i.test(friendly.message) ? new Error(WRONG_PASSWORD) : friendly;
+      }
+      const result = unwrap(await client.rpc('delete_my_account')) as { org_deleted: boolean };
+      await removeKey(STORAGE_KEYS.profileCache);
+      // O usuário já não existe no servidor: encerra só a sessão local.
+      await client.auth.signOut({ scope: 'local' }).catch(() => undefined);
+      return { orgDeleted: Boolean(result?.org_deleted) };
     },
 
     onSessionEnded(callback) {

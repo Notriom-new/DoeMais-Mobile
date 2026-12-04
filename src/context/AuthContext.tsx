@@ -17,6 +17,7 @@ import {
   getBackend,
   OrganizationSignUpInput,
   SignUpInput,
+  DeleteAccountResult,
 } from '../services/backend';
 
 /** Depois deste tempo em segundo plano, o app pede a biometria de novo. */
@@ -52,6 +53,8 @@ interface AuthContextData {
   /** Pede a biometria do aparelho. Retorna true se desbloqueou. */
   unlock: () => Promise<boolean>;
   logout: () => Promise<void>;
+  /** Exclui a conta (pede a senha). Depois disso a pessoa volta para o login. */
+  deleteAccount: (password: string) => Promise<DeleteAccountResult>;
 }
 
 const AuthContext = createContext<AuthContextData | null>(null);
@@ -243,6 +246,35 @@ export const AuthProvider: React.FC<{ children: React.ReactNode; backend?: Backe
     return userRef.current;
   };
 
+  const deleteAccount = useCallback(
+    async (password: string) => {
+      const user = requireUser();
+      signingOut.current = true;
+      try {
+        const result = await auth.deleteAccount(user, password);
+        // Nada da conta fica no aparelho: sessão, preferências e cópia offline.
+        await Promise.all([
+          removeKey(STORAGE_KEYS.remember),
+          removeKey(STORAGE_KEYS.inventoryCache),
+          removeKey(STORAGE_KEYS.biometric),
+        ]);
+        setBiometricPref(null);
+        setShouldOfferBiometric(false);
+        setLocked(false);
+        setNotice(
+          result.orgDeleted
+            ? 'Sua conta e os dados da ONG foram excluídos.'
+            : 'Sua conta foi excluída.'
+        );
+        setCurrentUser(null);
+        return result;
+      } finally {
+        signingOut.current = false;
+      }
+    },
+    [auth]
+  );
+
   const getOrganization = useCallback(() => auth.getOrganization(requireUser()), [auth]);
   const regenerateInviteCode = useCallback(
     () => auth.regenerateInviteCode(requireUser()),
@@ -273,11 +305,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode; backend?: Backe
       resendConfirmation: auth.resendConfirmation,
       unlock,
       logout,
+      deleteAccount,
     }),
     [ready, backend.mode, currentUser, locked, biometricAvailable, biometricPref,
       shouldOfferBiometric, setBiometricEnabled, notice, auth, signIn, signUp,
       signUpOrganization, getOrganization, regenerateInviteCode, confirmPasswordReset, unlock,
-      logout]
+      logout, deleteAccount]
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

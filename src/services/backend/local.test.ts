@@ -217,6 +217,59 @@ describe('backend local: integridade dos dados', () => {
     expect(files.size).toBe(0);
   });
 
+  it('exclusão de conta: senha errada não apaga nada', async () => {
+    const auth = createLocalAuth();
+    const voluntario = await auth.signIn('voluntario@doemais.org', 'doemais2026');
+    await expect(auth.deleteAccount(voluntario, 'errada')).rejects.toThrow('Senha incorreta.');
+    await expect(auth.signIn('voluntario@doemais.org', 'doemais2026')).resolves.toBeTruthy();
+  });
+
+  it('exclusão de conta: voluntário sai, a ONG fica e o histórico perde só o nome dele', async () => {
+    const auth = createLocalAuth();
+    const voluntario = await auth.signIn('voluntario@doemais.org', 'doemais2026');
+    const inventory = createLocalInventory();
+    await inventory.registerEntry(voluntario, entry());
+    await inventory.registerEntry(demoUser, entry({ name: 'Arroz' }));
+
+    await expect(auth.deleteAccount(voluntario, 'doemais2026')).resolves.toEqual({
+      orgDeleted: false,
+    });
+
+    await expect(auth.signIn('voluntario@doemais.org', 'doemais2026')).rejects.toThrow(
+      'Credenciais inválidas'
+    );
+    expect(await auth.restoreSession()).toBeNull();
+    expect(await auth.findOrganizationByInvite('ESPV26')).not.toBeNull();
+    const { movements } = await createLocalInventory().load(demoUser);
+    expect(movements.map((m) => m.volunteer)).toEqual(['Helena Santos', 'Conta excluída']);
+    expect(movements[1].volunteerId).toBeUndefined();
+  });
+
+  it('exclusão de conta: única pessoa da coordenação com voluntários é recusada', async () => {
+    const auth = createLocalAuth();
+    const coordenadora = await auth.signIn('coordenador@esperancaviva.org', 'doemais2026');
+    await expect(auth.deleteAccount(coordenadora, 'doemais2026')).rejects.toThrow(
+      'outra pessoa precisa assumir a coordenação'
+    );
+    await expect(auth.signIn('coordenador@esperancaviva.org', 'doemais2026')).resolves.toBeTruthy();
+  });
+
+  it('exclusão de conta: última pessoa da ONG apaga a ONG, o estoque e as fotos', async () => {
+    const auth = createLocalAuth();
+    const { user } = await auth.signUpOrganization(newOrg());
+    const inventory = createLocalInventory();
+    await inventory.registerEntry(user!, entry({ image: 'data:image/jpeg;base64,FOTO' }));
+    const org = await auth.getOrganization(user!);
+    expect(files.size).toBe(1);
+
+    await expect(auth.deleteAccount(user!, 'segredo123')).resolves.toEqual({ orgDeleted: true });
+
+    expect(await auth.findOrganizationByInvite(org.inviteCode!)).toBeNull();
+    expect(await auth.isCnpjAvailable(org.cnpj!)).toBe(true);
+    expect(await AsyncStorage.getItem(`@doemais/inventory/v1:${user!.ongId}`)).toBeNull();
+    expect(files.size).toBe(0);
+  });
+
   it('estoque antigo com fotos dentro do JSON é migrado para arquivos', async () => {
     const inventory = createLocalInventory();
     await inventory.load(demoUser);

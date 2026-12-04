@@ -196,4 +196,48 @@ select pg_temp.expect_error($$ select public.register_entry('X', 'Higiene', 1, '
 select pg_temp.expect_error($$ select public.regenerate_invite_code() $$, 'permission denied');
 
 reset role;
+
+-- ===== Exclusão de conta =====
+-- Edu entra na ONG do Caio (Caio é a única pessoa da coordenação)
+insert into auth.users (id, email, raw_user_meta_data)
+select '00000000-0000-0000-0000-00000000000e', 'edu@outra.org',
+       jsonb_build_object('name', 'Edu', 'invite_code', invite_code)
+  from public.organizations where name = 'ONG Outra';
+
+set role anon;
+select pg_temp.expect_error($$ select public.delete_my_account() $$, 'permission denied');
+reset role;
+
+set role authenticated;
+select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-00000000000c', false);
+select pg_temp.expect_error($$ select public.delete_my_account() $$, 'única pessoa na coordenação');
+
+-- Ana (voluntária da ONG demo) sai: a ONG continua, o histórico fica sem o nome dela
+select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-00000000000a', false);
+select pg_temp.assert(
+  (select (public.delete_my_account()->>'org_deleted')::boolean = false),
+  'voluntária exclui a conta e a ONG continua');
+reset role;
+select pg_temp.assert(not exists (select 1 from auth.users where email = 'ana@ong.org'), 'login apagado');
+select pg_temp.assert(not exists (select 1 from public.profiles where email = 'ana@ong.org'), 'perfil apagado');
+select pg_temp.assert(
+  (select count(*) > 0 and bool_and(volunteer_id is null and volunteer_name = 'Conta excluída')
+     from public.movements where org_id = (select id from seed) and volunteer_name <> 'Beto'),
+  'histórico mantido e anonimizado');
+select pg_temp.assert(exists (select 1 from public.organizations where id = (select id from seed)),
+  'ONG com outros membros não é apagada');
+
+-- Edu sai; agora Caio é a única pessoa da ONG: a ONG e o estoque vão junto
+set role authenticated;
+select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-00000000000e', false);
+select public.delete_my_account();
+select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-00000000000c', false);
+select pg_temp.assert((select (public.delete_my_account()->>'org_deleted')::boolean),
+  'último membro exclui a conta e a ONG');
+reset role;
+select pg_temp.assert(not exists (select 1 from public.organizations where name = 'ONG Outra'),
+  'ONG apagada');
+select pg_temp.assert(not exists (select 1 from public.items where name = 'Cesta'),
+  'estoque da ONG apagado');
+
 \echo 'TODOS OS TESTES DO BANCO PASSARAM'
