@@ -6,13 +6,16 @@ import { Button } from '../components/Button';
 import { Input } from '../components/Input';
 import { Card } from '../components/Card';
 import { DonationItem, ExitReason, NewExitInput } from '../types/inventory';
-import { calculateBalance, sortItems } from '../domain/inventory';
+import { calculateBalance, needsExitConfirmation, sortItems } from '../domain/inventory';
+import { haptics } from '../services/haptics';
+import { useFeedback } from '../context/FeedbackContext';
 import { formatDateBR } from '../domain/date';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 
 export interface ExitDonationScreenProps {
   items: DonationItem[];
-  onConfirmExit: (movement: NewExitInput) => void;
+  /** Pode ser assíncrono: o botão mostra carregamento até concluir. */
+  onConfirmExit: (movement: NewExitInput) => Promise<void> | void;
   onCancel?: () => void;
 }
 
@@ -64,6 +67,8 @@ export const ExitDonationScreen: React.FC<ExitDonationScreenProps> = ({
   const [beneficiary, setBeneficiary] = useState('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [beneficiaryError, setBeneficiaryError] = useState<string | undefined>();
+  const [submitting, setSubmitting] = useState(false);
+  const { confirm } = useFeedback();
 
   // Se o item selecionado deixou de existir/zerou, cai para o primeiro disponível.
   const selectedItem =
@@ -77,7 +82,8 @@ export const ExitDonationScreen: React.FC<ExitDonationScreenProps> = ({
     setErrorMsg(null);
   };
 
-  const handleSubmit = () => {
+  const handleSubmit = async () => {
+    if (submitting) return;
     if (!selectedItem) {
       setErrorMsg('Nenhum item com saldo disponível para saída.');
       return;
@@ -85,24 +91,52 @@ export const ExitDonationScreen: React.FC<ExitDonationScreenProps> = ({
 
     if (beneficiaryRequired && !beneficiary.trim()) {
       setBeneficiaryError('Informe quem recebeu a doação (nome, família ou instituição).');
+      haptics.warning();
       return;
     }
 
     try {
       // Regra de ouro do TDD: calculateBalance valida e impede saldo negativo
       calculateBalance(selectedItem.quantity, quantity, 'EXIT');
+    } catch (err) {
+      setErrorMsg((err as Error).message || 'Erro ao processar a saída.');
+      return;
+    }
 
-      onConfirmExit({
+    // Confirmação para ações difíceis de reverter fisicamente.
+    const qtyLabel = `${quantity} ${selectedItem.unit.toLowerCase()}`;
+    const confirmation = needsExitConfirmation(reason, quantity, selectedItem.quantity);
+    if (confirmation === 'discard') {
+      const ok = await confirm({
+        title: 'Confirmar descarte?',
+        message: `${qtyLabel} de "${selectedItem.name}" serão baixados como perda/avaria.`,
+        confirmLabel: 'Descartar',
+        destructive: true,
+      });
+      if (!ok) return;
+    } else if (confirmation === 'large') {
+      const zeroes = quantity === selectedItem.quantity;
+      const ok = await confirm({
+        title: zeroes ? 'Zerar o estoque deste item?' : 'Confirmar saída grande?',
+        message: zeroes
+          ? `Todo o saldo de "${selectedItem.name}" (${qtyLabel}) será distribuído.`
+          : `Você está dando baixa em ${qtyLabel} de "${selectedItem.name}" ` +
+            `(${Math.round((quantity / selectedItem.quantity) * 100)}% do estoque).`,
+        confirmLabel: 'Confirmar saída',
+      });
+      if (!ok) return;
+    }
+
+    setSubmitting(true);
+    try {
+      await onConfirmExit({
         itemId: selectedItem.id,
-        itemName: selectedItem.name,
-        type: 'EXIT',
         quantity,
-        unit: selectedItem.unit,
         reason,
         beneficiary: beneficiary.trim() || undefined,
       });
-    } catch (err) {
-      setErrorMsg((err as Error).message || 'Erro ao processar a saída.');
+    } finally {
+      setSubmitting(false);
     }
   };
 
@@ -352,6 +386,8 @@ export const ExitDonationScreen: React.FC<ExitDonationScreenProps> = ({
           title="Confirmar Distribuição"
           onPress={handleSubmit}
           disabled={maxStock <= 0}
+          loading={submitting}
+          testID="exit-submit"
           icon={<MaterialCommunityIcons name="check-circle" size={20} color={colors.onPrimary} />}
           style={styles.submitBtn}
         />

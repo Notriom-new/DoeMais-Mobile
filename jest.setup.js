@@ -37,6 +37,15 @@ jest.mock('expo-local-authentication', () => ({
   authenticateAsync: jest.fn(async () => ({ success: false })),
 }));
 
+// Vibração (haptics): sem efeito nos testes
+jest.mock('expo-haptics', () => ({
+  NotificationFeedbackType: { Success: 'success', Warning: 'warning', Error: 'error' },
+  ImpactFeedbackStyle: { Light: 'light', Medium: 'medium', Heavy: 'heavy' },
+  notificationAsync: jest.fn(async () => undefined),
+  selectionAsync: jest.fn(async () => undefined),
+  impactAsync: jest.fn(async () => undefined),
+}));
+
 // Mock de @expo/vector-icons para testes unitários limpos e sem dependência de fontes nativas
 jest.mock('@expo/vector-icons', () => {
   const { View } = require('react-native');

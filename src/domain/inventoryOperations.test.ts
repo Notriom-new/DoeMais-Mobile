@@ -10,6 +10,10 @@ import {
 import { DonationItem, NewDonationInput } from '../types/inventory';
 
 const REF = new Date(2026, 9, 21); // 21/10/2026
+const HELENA = { id: 'u-helena', name: 'Helena' };
+const CARLOS = { id: 'u-carlos', name: 'Carlos' };
+const H = HELENA;
+const C = CARLOS;
 
 const baseItem = (over: Partial<DonationItem>): DonationItem => ({
   id: 'x',
@@ -41,11 +45,13 @@ describe('Inventory Domain - operações de estoque', () => {
 
   describe('applyEntry', () => {
     it('cria um novo item e uma movimentação de entrada apontando para ele', () => {
-      const { items, item, movement } = applyEntry([], entry(), 'Helena', REF);
+      const { items, item, movement } = applyEntry([], entry(), HELENA, REF);
       expect(items).toHaveLength(1);
       expect(movement.type).toBe('ENTRY');
       expect(movement.itemId).toBe(item.id); // antes era sempre 'entry'
       expect(movement.volunteer).toBe('Helena');
+      expect(movement.volunteerId).toBe('u-helena');
+      expect(movement.createdItem).toBe(true);
     });
 
     it('soma ao lote existente com mesmo nome (sem diferenciar acento/caixa), categoria, unidade e validade', () => {
@@ -53,7 +59,7 @@ describe('Inventory Domain - operações de estoque', () => {
       const { items, item } = applyEntry(
         [existing],
         entry({ name: '  feijao preto 1KG ' }),
-        'Helena',
+        HELENA,
         REF
       );
       expect(items).toHaveLength(1);
@@ -63,27 +69,27 @@ describe('Inventory Domain - operações de estoque', () => {
 
     it('cria lote separado quando a validade é diferente (preserva FIFO)', () => {
       const existing = baseItem({ id: 'a', name: 'Feijão Preto 1kg', expirationDate: '2026-11-30' });
-      const { items } = applyEntry([existing], entry(), 'Helena', REF);
+      const { items } = applyEntry([existing], entry(), HELENA, REF);
       expect(items).toHaveLength(2);
       expect(items.find((i) => i.id === 'a')!.quantity).toBe(20);
     });
 
     it('cria item separado quando a categoria ou unidade é diferente', () => {
       const existing = baseItem({ id: 'a', name: 'Feijão Preto 1kg', expirationDate: '2026-12-31' });
-      expect(applyEntry([existing], entry({ unit: 'Kg' }), 'H', REF).items).toHaveLength(2);
-      expect(applyEntry([existing], entry({ category: 'Higiene' }), 'H', REF).items).toHaveLength(2);
+      expect(applyEntry([existing], entry({ unit: 'Kg' }), H, REF).items).toHaveLength(2);
+      expect(applyEntry([existing], entry({ category: 'Higiene' }), H, REF).items).toHaveLength(2);
     });
 
     it('gera IDs distintos para item e movimentação criados no mesmo instante', () => {
-      const a = applyEntry([], entry(), 'H', REF);
-      const b = applyEntry(a.items, entry({ name: 'Outro' }), 'H', REF);
+      const a = applyEntry([], entry(), H, REF);
+      const b = applyEntry(a.items, entry({ name: 'Outro' }), H, REF);
       const ids = [a.item.id, a.movement.id, b.item.id, b.movement.id];
       expect(new Set(ids).size).toBe(4);
     });
 
     it('rejeita quantidade inválida sem alterar o estoque', () => {
       const items = [baseItem({})];
-      expect(() => applyEntry(items, entry({ quantity: 0 }), 'H', REF)).toThrow(
+      expect(() => applyEntry(items, entry({ quantity: 0 }), H, REF)).toThrow(
         'A quantidade deve ser maior que zero.'
       );
       expect(items[0].quantity).toBe(20);
@@ -95,8 +101,8 @@ describe('Inventory Domain - operações de estoque', () => {
       const items = [baseItem({ id: 'a', unit: 'Fardos' })];
       const { items: next, movement } = applyExit(
         items,
-        { itemId: 'a', itemName: 'Item', type: 'EXIT', quantity: 5, reason: 'cesta' },
-        'Carlos',
+        { itemId: 'a', quantity: 5, reason: 'cesta', beneficiary: 'Família' },
+        CARLOS,
         REF
       );
       expect(next[0].quantity).toBe(15);
@@ -109,13 +115,13 @@ describe('Inventory Domain - operações de estoque', () => {
     it('lança erro (em vez de travar o app) quando o saldo é insuficiente', () => {
       const items = [baseItem({ id: 'a', quantity: 3 })];
       expect(() =>
-        applyExit(items, { itemId: 'a', itemName: 'Item', type: 'EXIT', quantity: 4 }, 'C', REF)
+        applyExit(items, { itemId: 'a', quantity: 4, reason: 'descarte' }, C, REF)
       ).toThrow('Saldo insuficiente');
     });
 
     it('lança erro quando o item não existe', () => {
       expect(() =>
-        applyExit([], { itemId: 'nope', itemName: '', type: 'EXIT', quantity: 1 }, 'C', REF)
+        applyExit([], { itemId: 'nope', quantity: 1, reason: 'descarte' }, C, REF)
       ).toThrow('Item não encontrado no estoque.');
     });
   });

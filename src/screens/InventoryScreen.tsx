@@ -1,5 +1,13 @@
 import React, { useState, useMemo } from 'react';
-import { View, Text, StyleSheet, ScrollView, TouchableOpacity, TextInput } from 'react-native';
+import {
+  View,
+  Text,
+  StyleSheet,
+  ScrollView,
+  TouchableOpacity,
+  TextInput,
+  RefreshControl,
+} from 'react-native';
 import { colors } from '../theme/colors';
 import { spacing, borderRadius } from '../theme/spacing';
 import { Card } from '../components/Card';
@@ -22,6 +30,11 @@ export interface InventoryScreenProps {
   onNavigateEntry?: () => void;
   onNavigateExit?: () => void;
   onSelectItem?: (item: DonationItem) => void;
+  /** Puxar para atualizar. */
+  onRefresh?: () => void;
+  refreshing?: boolean;
+  /** Sem conexão: exibindo a última cópia salva. */
+  offline?: boolean;
 }
 
 type IconName = React.ComponentProps<typeof MaterialCommunityIcons>['name'];
@@ -56,6 +69,9 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   onNavigateEntry,
   onNavigateExit,
   onSelectItem,
+  onRefresh,
+  refreshing = false,
+  offline = false,
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
@@ -91,7 +107,26 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
         keyboardShouldPersistTaps="handled"
+        refreshControl={
+          onRefresh ? (
+            <RefreshControl
+              refreshing={refreshing}
+              onRefresh={onRefresh}
+              colors={[colors.primaryContainer]}
+              tintColor={colors.primaryContainer}
+            />
+          ) : undefined
+        }
       >
+        {offline && (
+          <View style={styles.offlineBanner} testID="offline-banner" accessibilityLiveRegion="polite">
+            <MaterialCommunityIcons name="cloud-off-outline" size={18} color={colors.onTertiaryContainer} />
+            <Text style={styles.offlineText}>
+              Sem conexão. Exibindo os últimos dados salvos — puxe para atualizar.
+            </Text>
+          </View>
+        )}
+
         {/* Bento Overview Metrics Banner */}
         <Card style={styles.metricsCard}>
           <View style={styles.metricsHeader}>
@@ -331,6 +366,22 @@ const styles = StyleSheet.create({
     paddingHorizontal: spacing.margin,
     paddingVertical: spacing.md,
     paddingBottom: 40,
+  },
+  offlineBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: colors.statusLowBg,
+    borderColor: colors.statusLowBorder,
+    borderWidth: 1,
+    borderRadius: borderRadius.md,
+    padding: spacing.sm,
+    marginBottom: spacing.md,
+  },
+  offlineText: {
+    flex: 1,
+    fontSize: 13,
+    color: colors.onTertiaryContainer,
   },
   metricsCard: {
     padding: spacing.md,

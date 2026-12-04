@@ -3,6 +3,7 @@ import { View, Text, StyleSheet, TouchableOpacity } from 'react-native';
 import { colors } from '../theme/colors';
 import { spacing } from '../theme/spacing';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
+import { BrandLogo } from './BrandLogo';
 
 export interface HeaderProps {
   title?: string;
@@ -20,15 +21,17 @@ export const Header: React.FC<HeaderProps> = ({
   return (
     <View style={styles.container}>
       <View style={styles.brandRow}>
-        <View style={styles.logoBadge}>
-          <MaterialCommunityIcons name="hand-heart" size={20} color={colors.primary} />
-        </View>
+        <BrandLogo size={34} showName={false} />
         <View style={styles.titleWrapper}>
           <View style={styles.nameRow}>
             <Text style={styles.titleDoe}>Doe</Text>
             <Text style={styles.titleMais}>Mais</Text>
           </View>
-          {subtitle && <Text style={styles.subtitle}>{subtitle}</Text>}
+          {subtitle && (
+            <Text style={styles.subtitle} numberOfLines={1}>
+              {subtitle}
+            </Text>
+          )}
         </View>
       </View>
 
@@ -38,6 +41,8 @@ export const Header: React.FC<HeaderProps> = ({
           onPress={onProfilePress}
           style={styles.profileButton}
           testID="header-profile-button"
+          accessibilityRole="button"
+          accessibilityLabel="Perfil e histórico"
         >
           <MaterialCommunityIcons name="account-circle" size={28} color={colors.primary} />
         </TouchableOpacity>
@@ -60,18 +65,12 @@ const styles = StyleSheet.create({
   brandRow: {
     flexDirection: 'row',
     alignItems: 'center',
-  },
-  logoBadge: {
-    width: 34,
-    height: 34,
-    borderRadius: 17,
-    backgroundColor: 'rgba(16, 185, 129, 0.12)',
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginRight: 8,
+    flex: 1,
   },
   titleWrapper: {
     justifyContent: 'center',
+    marginLeft: 10,
+    flexShrink: 1,
   },
   nameRow: {
     flexDirection: 'row',
@@ -85,7 +84,7 @@ const styles = StyleSheet.create({
   titleMais: {
     fontSize: 18,
     fontWeight: '700',
-    color: colors.primaryContainer,
+    color: colors.primary,
   },
   subtitle: {
     fontSize: 11,

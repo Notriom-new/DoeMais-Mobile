@@ -100,14 +100,17 @@ describe('ExitDonationScreen Component (TDD)', () => {
     expect(mockOnConfirmExit).not.toHaveBeenCalled();
   });
 
-  it('deve permitir descarte sem beneficiário', () => {
+  it('deve permitir descarte sem beneficiário', async () => {
     const { getByText } = renderScreen();
 
     fireEvent.press(getByText('Descarte / Item Danificado'));
     fireEvent.press(getByText('Confirmar Distribuição'));
 
-    expect(mockOnConfirmExit).toHaveBeenCalledWith(
-      expect.objectContaining({ reason: 'descarte', beneficiary: undefined })
+    // Sem FeedbackProvider a confirmação é aceita automaticamente (fluxo assíncrono).
+    await waitFor(() =>
+      expect(mockOnConfirmExit).toHaveBeenCalledWith(
+        expect.objectContaining({ reason: 'descarte', beneficiary: undefined })
+      )
     );
   });
 

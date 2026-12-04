@@ -39,9 +39,18 @@ export interface StockMovement {
   type: MovementType;
   quantity: number;
   unit?: DonationUnit;
-  reason?: ExitReason | 'doacao_recebida';
+  reason?: ExitReason | 'doacao_recebida' | 'estorno';
   beneficiary?: string;
+  /** Nome de quem registrou. */
   volunteer?: string;
+  /** Id de quem registrou (permite desfazer só o que é seu). */
+  volunteerId?: string;
+  /** Esta entrada criou o item (desfazê-la pode remover o item). */
+  createdItem?: boolean;
+  /** Preenchido nos movimentos de estorno: qual movimento foi desfeito. */
+  revertsMovementId?: string;
+  /** Quando este movimento foi desfeito. */
+  revertedAt?: string;
   timestamp: string;
 }
 
@@ -49,7 +58,31 @@ export interface StockMovement {
 export type NewDonationInput = Omit<DonationItem, 'id' | 'createdAt' | 'updatedAt'>;
 
 /** Dados de uma nova saída (o que o formulário produz). */
-export type NewExitInput = Omit<StockMovement, 'id' | 'timestamp'>;
+export interface NewExitInput {
+  itemId: string;
+  quantity: number;
+  reason: ExitReason;
+  beneficiary?: string;
+}
+
+/** Resultado de uma entrada/saída já aplicada. */
+export interface OperationResult {
+  item: DonationItem;
+  movement: StockMovement;
+}
+
+/** Resultado de um estorno (desfazer). */
+export interface UndoResult {
+  /** Item atualizado, ou null se ele foi removido. */
+  item: DonationItem | null;
+  itemId: string;
+  itemDeleted: boolean;
+  /** Movimento de estorno criado. */
+  movement: StockMovement;
+}
+
+/** Janela para desfazer uma movimentação. */
+export const UNDO_WINDOW_MINUTES = 15;
 
 export interface InventoryStats {
   totalItems: number;

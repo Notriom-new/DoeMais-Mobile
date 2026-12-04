@@ -1,9 +1,11 @@
-import React from 'react';
+import React, { useRef } from 'react';
 import {
-  TouchableOpacity,
+  Animated,
+  Pressable,
   Text,
   StyleSheet,
   ActivityIndicator,
+  StyleProp,
   ViewStyle,
   TextStyle,
   View,
@@ -17,12 +19,15 @@ export interface ButtonProps {
   variant?: 'primary' | 'secondary' | 'outline' | 'ghost';
   loading?: boolean;
   disabled?: boolean;
-  style?: ViewStyle;
-  textStyle?: TextStyle;
+  style?: StyleProp<ViewStyle>;
+  textStyle?: StyleProp<TextStyle>;
   icon?: React.ReactNode;
   iconPosition?: 'left' | 'right';
   testID?: string;
+  accessibilityHint?: string;
 }
+
+const AnimatedPressable = Animated.createAnimatedComponent(Pressable);
 
 export const Button: React.FC<ButtonProps> = ({
   title,
@@ -35,31 +40,46 @@ export const Button: React.FC<ButtonProps> = ({
   icon,
   iconPosition = 'right',
   testID,
+  accessibilityHint,
 }) => {
   const isPrimary = variant === 'primary';
   const isSecondary = variant === 'secondary';
   const isOutline = variant === 'outline';
   const isGhost = variant === 'ghost';
+  const inactive = disabled || loading;
+
+  // Leve "afundar" ao tocar: confirma visualmente o toque.
+  const scale = useRef(new Animated.Value(1)).current;
+  const animateTo = (toValue: number) =>
+    Animated.spring(scale, { toValue, useNativeDriver: true, speed: 40, bounciness: 6 }).start();
 
   return (
-    <TouchableOpacity
-      activeOpacity={0.8}
+    <AnimatedPressable
       onPress={onPress}
-      disabled={disabled || loading}
+      onPressIn={() => animateTo(0.97)}
+      onPressOut={() => animateTo(1)}
+      disabled={inactive}
       testID={testID}
       accessibilityRole="button"
-      accessibilityState={{ disabled: disabled || loading, busy: loading }}
-      style={[
+      accessibilityLabel={title}
+      accessibilityHint={accessibilityHint}
+      accessibilityState={{ disabled: inactive, busy: loading }}
+      style={({ pressed }: { pressed: boolean }) => [
         styles.buttonBase,
         isPrimary && styles.primaryButton,
         isSecondary && styles.secondaryButton,
         isOutline && styles.outlineButton,
         disabled && styles.disabledButton,
         style,
+        pressed && !inactive && styles.pressed,
+        { transform: [{ scale }] },
       ]}
     >
       {loading ? (
-        <ActivityIndicator color={isPrimary ? colors.onPrimary : colors.primary} />
+        <ActivityIndicator
+          color={isPrimary ? colors.onPrimary : colors.primary}
+          testID={testID ? `${testID}-loading` : undefined}
+        />
       ) : (
         <View style={styles.contentRow}>
           {icon && iconPosition === 'left' && <View style={styles.iconLeft}>{icon}</View>}
@@ -79,7 +99,7 @@ export const Button: React.FC<ButtonProps> = ({
           {icon && iconPosition === 'right' && <View style={styles.iconRight}>{icon}</View>}
         </View>
       )}
-    </TouchableOpacity>
+    </AnimatedPressable>
   );
 };
 
@@ -131,6 +151,9 @@ const styles = StyleSheet.create({
   },
   outlineText: {
     color: colors.onSurface,
+  },
+  pressed: {
+    opacity: 0.85,
   },
   ghostText: {
     color: colors.onSurfaceVariant,

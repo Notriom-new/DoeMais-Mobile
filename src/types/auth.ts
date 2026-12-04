@@ -7,6 +7,17 @@ export interface UserProfile {
   ongName: string;
 }
 
+export interface Organization {
+  id: string;
+  name: string;
+}
+
+export interface SignUpResult {
+  /** Usuário já logado, ou null quando é preciso confirmar o e-mail primeiro. */
+  user: UserProfile | null;
+  needsEmailConfirmation: boolean;
+}
+
 export interface LoginCredentials {
   email: string;
   password: string;

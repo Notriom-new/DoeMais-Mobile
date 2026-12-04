@@ -4,8 +4,12 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 export const STORAGE_KEYS = {
   users: '@doemais/users/v1',
   session: '@doemais/session/v1',
-  lastUser: '@doemais/last-user/v1',
+  /** "Lembrar nesta unidade": manter a sessão ao reabrir o app. */
+  remember: '@doemais/remember/v1',
+  /** Estoque do modo local (fonte da verdade no aparelho). */
   inventory: '@doemais/inventory/v1',
+  /** Cópia do último estoque baixado do servidor, para consulta sem internet. */
+  inventoryCache: '@doemais/inventory-cache/v1',
 } as const;
 
 export async function readJSON<T>(key: string): Promise<T | null> {

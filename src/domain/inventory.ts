@@ -1,8 +1,12 @@
 import {
   DonationItem,
+  ExitReason,
   MovementType,
   NewDonationInput,
   NewExitInput,
+  OperationResult,
+  UNDO_WINDOW_MINUTES,
+  UndoResult,
   StockMovement,
   StockStatus,
 } from '../types/inventory';
@@ -241,10 +245,14 @@ export function validateDonationForm(
   };
 }
 
-export interface EntryResult {
+/** Quem está registrando a operação. */
+export interface Actor {
+  id: string;
+  name: string;
+}
+
+export interface EntryResult extends OperationResult {
   items: DonationItem[];
-  item: DonationItem;
-  movement: StockMovement;
 }
 
 /**
@@ -254,7 +262,7 @@ export interface EntryResult {
 export function applyEntry(
   items: DonationItem[],
   data: NewDonationInput,
-  volunteer: string,
+  actor: Actor,
   now: Date = new Date()
 ): EntryResult {
   if (!data.name.trim()) {
@@ -265,8 +273,9 @@ export function applyEntry(
 
   let item: DonationItem;
   let nextItems: DonationItem[];
+  const createdItem = existingIndex < 0;
 
-  if (existingIndex >= 0) {
+  if (!createdItem) {
     const existing = items[existingIndex];
     item = {
       ...existing,
@@ -296,32 +305,35 @@ export function applyEntry(
     unit: item.unit,
     reason: 'doacao_recebida',
     beneficiary: data.source,
-    volunteer,
+    volunteer: actor.name,
+    volunteerId: actor.id,
+    createdItem,
     timestamp,
   };
 
   return { items: nextItems, item, movement };
 }
 
-export interface ExitResult {
+export interface ExitResult extends OperationResult {
   items: DonationItem[];
-  item: DonationItem;
-  movement: StockMovement;
 }
 
 /**
  * Aplica uma saída/distribuição ao estoque (função pura).
- * @throws Error se o item não existir ou o saldo for insuficiente
+ * @throws Error se o item não existir, faltar beneficiário ou o saldo for insuficiente
  */
 export function applyExit(
   items: DonationItem[],
   data: NewExitInput,
-  volunteer: string,
+  actor: Actor,
   now: Date = new Date()
 ): ExitResult {
   const index = items.findIndex((it) => it.id === data.itemId);
   if (index < 0) {
     throw new Error('Item não encontrado no estoque.');
+  }
+  if (data.reason !== 'descarte' && !data.beneficiary?.trim()) {
+    throw new Error('Informe quem recebeu a doação.');
   }
 
   const current = items[index];
@@ -335,14 +347,131 @@ export function applyExit(
   nextItems[index] = item;
 
   const movement: StockMovement = {
-    ...data,
     id: createId('mov'),
-    type: 'EXIT',
+    itemId: current.id,
     itemName: current.name,
+    type: 'EXIT',
+    quantity: data.quantity,
     unit: current.unit,
-    volunteer,
+    reason: data.reason,
+    beneficiary: data.beneficiary?.trim() || undefined,
+    volunteer: actor.name,
+    volunteerId: actor.id,
     timestamp: now.toISOString(),
   };
 
   return { items: nextItems, item, movement };
+}
+
+/** Indica se o usuário ainda pode desfazer esta movimentação. */
+export function canUndo(
+  movement: StockMovement,
+  actorId: string | undefined,
+  now: Date = new Date()
+): boolean {
+  if (!actorId || movement.volunteerId !== actorId) return false;
+  if (movement.revertedAt || movement.revertsMovementId) return false;
+  const ageMs = now.getTime() - new Date(movement.timestamp).getTime();
+  return ageMs <= UNDO_WINDOW_MINUTES * 60 * 1000;
+}
+
+export interface UndoApplyResult extends UndoResult {
+  items: DonationItem[];
+  movements: StockMovement[];
+}
+
+/**
+ * Desfaz (estorna) uma movimentação — mesmas regras da função undo_movement do banco:
+ * só quem registrou, dentro da janela, uma única vez, e sem estornar entrada já distribuída.
+ * O histórico é preservado: o original é marcado e um movimento de estorno é criado.
+ */
+export function applyUndo(
+  items: DonationItem[],
+  movements: StockMovement[],
+  movementId: string,
+  actor: Actor,
+  now: Date = new Date()
+): UndoApplyResult {
+  const original = movements.find((m) => m.id === movementId);
+  if (!original) throw new Error('Movimentação não encontrada.');
+  if (original.volunteerId !== actor.id) {
+    throw new Error('Só quem registrou a movimentação pode desfazê-la.');
+  }
+  if (original.revertedAt || original.revertsMovementId) {
+    throw new Error('Esta movimentação já foi desfeita.');
+  }
+  if (!canUndo(original, actor.id, now)) {
+    throw new Error(`O prazo para desfazer (${UNDO_WINDOW_MINUTES} minutos) expirou.`);
+  }
+
+  const index = items.findIndex((it) => it.id === original.itemId);
+  if (index < 0) throw new Error('Item não encontrado no estoque.');
+  const current = items[index];
+
+  let quantity: number;
+  if (original.type === 'ENTRY') {
+    if (current.quantity < original.quantity) {
+      throw new Error('Não é possível desfazer: parte desta entrada já foi distribuída.');
+    }
+    quantity = current.quantity - original.quantity;
+  } else {
+    quantity = current.quantity + original.quantity;
+  }
+
+  const timestamp = now.toISOString();
+  const updated: DonationItem = { ...current, quantity, updatedAt: timestamp };
+  const itemDeleted = original.type === 'ENTRY' && Boolean(original.createdItem) && quantity === 0;
+
+  const nextItems = itemDeleted
+    ? items.filter((it) => it.id !== current.id)
+    : items.map((it, i) => (i === index ? updated : it));
+
+  const reversal: StockMovement = {
+    id: createId('mov'),
+    itemId: current.id,
+    itemName: current.name,
+    type: original.type === 'ENTRY' ? 'EXIT' : 'ENTRY',
+    quantity: original.quantity,
+    unit: current.unit,
+    reason: 'estorno',
+    volunteer: actor.name,
+    volunteerId: actor.id,
+    revertsMovementId: original.id,
+    timestamp,
+  };
+
+  const nextMovements = [
+    reversal,
+    ...movements.map((m) => (m.id === original.id ? { ...m, revertedAt: timestamp } : m)),
+  ];
+
+  return {
+    items: nextItems,
+    movements: nextMovements,
+    item: itemDeleted ? null : updated,
+    itemId: current.id,
+    itemDeleted,
+    movement: reversal,
+  };
+}
+
+/** Saídas a partir desta fração do saldo (e deste mínimo de unidades) pedem confirmação. */
+export const LARGE_EXIT_RATIO = 0.5;
+export const LARGE_EXIT_MIN_QUANTITY = 10;
+
+/**
+ * Decide se uma saída precisa de confirmação antes de ser registrada:
+ * - 'discard': descarte (perda definitiva);
+ * - 'large': zera o item ou leva boa parte do saldo;
+ * - null: segue direto.
+ */
+export function needsExitConfirmation(
+  reason: ExitReason,
+  quantity: number,
+  stock: number
+): 'discard' | 'large' | null {
+  if (reason === 'descarte') return 'discard';
+  if (quantity === stock && quantity > 1) return 'large';
+  if (quantity >= LARGE_EXIT_MIN_QUANTITY && quantity >= stock * LARGE_EXIT_RATIO) return 'large';
+  return null;
 }

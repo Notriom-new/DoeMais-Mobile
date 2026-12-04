@@ -7,169 +7,187 @@ import React, {
   useRef,
   useState,
 } from 'react';
-import { DonationItem, NewDonationInput, NewExitInput, StockMovement } from '../types/inventory';
-import { applyEntry, applyExit } from '../domain/inventory';
-import { addDaysISO } from '../domain/date';
+import {
+  DonationItem,
+  NewDonationInput,
+  NewExitInput,
+  OperationResult,
+  StockMovement,
+  UndoResult,
+} from '../types/inventory';
+import { canUndo as canUndoRule } from '../domain/inventory';
 import { readJSON, STORAGE_KEYS, writeJSON } from '../services/storage';
+import { Backend, getBackend, InventorySnapshot } from '../services/backend';
 import { useAuth } from './AuthContext';
 
 interface InventoryContextData {
-  /** true depois de carregar o estoque salvo no dispositivo. */
+  /** true depois de carregar o estoque do usuário logado. */
   ready: boolean;
   items: DonationItem[];
   movements: StockMovement[];
-  /** Registra uma entrada. Lança Error se os dados forem inválidos. */
-  addItem: (item: NewDonationInput) => DonationItem;
-  /** Registra uma saída. Lança Error se o saldo for insuficiente. */
-  dispatchItem: (movement: NewExitInput) => DonationItem;
+  /** Sem conexão com o servidor: exibindo a última cópia salva (somente leitura). */
+  offline: boolean;
+  refreshing: boolean;
+  refresh: () => Promise<void>;
+  /** Registra uma entrada. Rejeita com Error amigável se falhar. */
+  addItem: (item: NewDonationInput) => Promise<OperationResult>;
+  /** Registra uma saída. Rejeita com Error amigável se falhar. */
+  dispatchItem: (movement: NewExitInput) => Promise<OperationResult>;
+  /** Desfaz (estorna) uma movimentação recente do próprio usuário. */
+  undoMovement: (movementId: string) => Promise<UndoResult>;
+  canUndo: (movement: StockMovement) => boolean;
 }
 
-interface PersistedInventory {
-  items: DonationItem[];
-  movements: StockMovement[];
-}
-
-/** Máximo de movimentações guardadas no histórico local. */
-const MAX_MOVEMENTS = 500;
-
-/** Estoque de demonstração para o primeiro uso, com validades relativas a hoje. */
-export function buildDemoItems(today: Date = new Date()): DonationItem[] {
-  const created = today.toISOString();
-  const base = { createdAt: created, updatedAt: created };
-  return [
-    {
-      ...base,
-      id: 'item-1',
-      name: 'Arroz Branco Tipo 1 (5kg)',
-      category: 'Alimentos',
-      quantity: 145,
-      unit: 'Unidades',
-      expirationDate: addDaysISO(today, 60),
-      location: 'Prateleira A2',
-      source: 'Campanha UNIVALI Solidária',
-    },
-    {
-      ...base,
-      id: 'item-2',
-      name: 'Leite Integral UHT (1L)',
-      category: 'Alimentos',
-      quantity: 8,
-      unit: 'Fardos',
-      expirationDate: addDaysISO(today, 4),
-      location: 'Setor B1',
-      source: 'Empresa Parceira Supermercados',
-    },
-    {
-      ...base,
-      id: 'item-3',
-      name: 'Sabonete Antibacteriano',
-      category: 'Higiene',
-      quantity: 50,
-      unit: 'Unidades',
-      isNonPerishable: true,
-      location: 'Setor C - Higiene',
-      source: 'Pessoa Física',
-    },
-    {
-      ...base,
-      id: 'item-4',
-      name: 'Cobertor Térmico Casal',
-      category: 'Vestuário',
-      quantity: 20,
-      unit: 'Unidades',
-      isNonPerishable: true,
-      location: 'Prateleira D1',
-      source: 'Campanha do Agasalho Itajaí',
-    },
-    {
-      ...base,
-      id: 'item-5',
-      name: 'Kit Primeiros Socorros',
-      category: 'Medicamentos',
-      quantity: 14,
-      unit: 'Unidades',
-      expirationDate: addDaysISO(today, 120),
-      location: 'Farmácia Social',
-      source: 'Defesa Civil SC',
-    },
-  ];
-}
+const EMPTY: InventorySnapshot = { items: [], movements: [] };
+const REMOTE_RELOAD_DEBOUNCE_MS = 400;
 
 const InventoryContext = createContext<InventoryContextData | null>(null);
 
-export const InventoryProvider: React.FC<{
-  children: React.ReactNode;
-  /** Permite injetar um estoque inicial (testes). Ignora o que está salvo. */
-  initialItems?: DonationItem[];
-}> = ({ children, initialItems }) => {
+function upsertItem(items: DonationItem[], item: DonationItem): DonationItem[] {
+  const index = items.findIndex((it) => it.id === item.id);
+  if (index < 0) return [item, ...items];
+  const next = [...items];
+  next[index] = item;
+  return next;
+}
+
+export const InventoryProvider: React.FC<{ children: React.ReactNode; backend?: Backend }> = ({
+  children,
+  backend: injected,
+}) => {
+  const { inventory, mode } = injected ?? getBackend();
   const { currentUser } = useAuth();
-  const [ready, setReady] = useState(Boolean(initialItems));
-  const [state, setState] = useState<PersistedInventory>({
-    items: initialItems ?? [],
-    movements: [],
-  });
+  const userRef = useRef(currentUser);
+  userRef.current = currentUser;
 
-  // Ref sempre com o estado mais recente: as operações validam de forma síncrona
-  // e podem lançar erro para a tela, sem lançar dentro de um updater do setState.
-  const stateRef = useRef(state);
-  stateRef.current = state;
+  const [state, setState] = useState<InventorySnapshot>(EMPTY);
+  const [ready, setReady] = useState(false);
+  const [offline, setOffline] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
 
+  const load = useCallback(async () => {
+    const user = userRef.current;
+    if (!user) return;
+    try {
+      const snapshot = await inventory.load(user);
+      if (userRef.current?.id !== user.id) return;
+      setState(snapshot);
+      setOffline(false);
+      if (mode === 'supabase') {
+        writeJSON(STORAGE_KEYS.inventoryCache, { userId: user.id, ...snapshot });
+      }
+    } catch {
+      const cached = await readJSON<InventorySnapshot & { userId: string }>(
+        STORAGE_KEYS.inventoryCache
+      );
+      if (userRef.current?.id !== user.id) return;
+      setState(cached && cached.userId === user.id ? cached : EMPTY);
+      setOffline(true);
+    } finally {
+      if (userRef.current?.id === user.id) setReady(true);
+    }
+  }, [inventory, mode]);
+
+  // Carrega ao entrar, limpa ao sair, e escuta alterações de outros aparelhos.
   useEffect(() => {
-    if (initialItems) return;
-    let cancelled = false;
-    (async () => {
-      const saved = await readJSON<PersistedInventory>(STORAGE_KEYS.inventory);
-      if (cancelled) return;
-      setState(saved ?? { items: buildDemoItems(), movements: [] });
-      setReady(true);
-    })();
+    if (!currentUser) {
+      setState(EMPTY);
+      setReady(false);
+      setOffline(false);
+      return;
+    }
+    setReady(false);
+    load();
+
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const unsubscribe = inventory.subscribe(currentUser, () => {
+      clearTimeout(timer);
+      timer = setTimeout(load, REMOTE_RELOAD_DEBOUNCE_MS);
+    });
     return () => {
-      cancelled = true;
+      clearTimeout(timer);
+      unsubscribe();
     };
-  }, [initialItems]);
+  }, [currentUser, inventory, load]);
 
-  useEffect(() => {
-    if (ready) writeJSON(STORAGE_KEYS.inventory, state);
-  }, [ready, state]);
+  const refresh = useCallback(async () => {
+    setRefreshing(true);
+    try {
+      await load();
+    } finally {
+      setRefreshing(false);
+    }
+  }, [load]);
 
-  const volunteerName = currentUser?.name ?? 'Voluntário DoeMais';
+  const requireUser = () => {
+    const user = userRef.current;
+    if (!user) throw new Error('Sessão encerrada. Entre novamente.');
+    return user;
+  };
 
-  const commit = useCallback((items: DonationItem[], movement: StockMovement) => {
-    const next = {
-      items,
-      movements: [movement, ...stateRef.current.movements].slice(0, MAX_MOVEMENTS),
-    };
-    stateRef.current = next;
-    setState(next);
-  }, []);
+  const applyOperation = (result: OperationResult) => {
+    setState((prev) => ({
+      items: upsertItem(prev.items, result.item),
+      movements: [result.movement, ...prev.movements.filter((m) => m.id !== result.movement.id)],
+    }));
+  };
 
   const addItem = useCallback(
-    (data: NewDonationInput) => {
-      const result = applyEntry(stateRef.current.items, data, volunteerName);
-      commit(result.items, result.movement);
-      return result.item;
+    async (data: NewDonationInput) => {
+      const result = await inventory.registerEntry(requireUser(), data);
+      applyOperation(result);
+      return result;
     },
-    [commit, volunteerName]
+    [inventory]
   );
 
   const dispatchItem = useCallback(
-    (data: NewExitInput) => {
-      const result = applyExit(stateRef.current.items, data, volunteerName);
-      commit(result.items, result.movement);
-      return result.item;
+    async (data: NewExitInput) => {
+      const result = await inventory.registerExit(requireUser(), data);
+      applyOperation(result);
+      return result;
     },
-    [commit, volunteerName]
+    [inventory]
   );
 
-  const value = useMemo(
+  const undoMovement = useCallback(
+    async (movementId: string) => {
+      const result = await inventory.undo(requireUser(), movementId);
+      setState((prev) => ({
+        items: result.itemDeleted
+          ? prev.items.filter((it) => it.id !== result.itemId)
+          : upsertItem(prev.items, result.item!),
+        movements: [
+          result.movement,
+          ...prev.movements.map((m) =>
+            m.id === movementId ? { ...m, revertedAt: result.movement.timestamp } : m
+          ),
+        ],
+      }));
+      return result;
+    },
+    [inventory]
+  );
+
+  const canUndo = useCallback(
+    (movement: StockMovement) => !offline && canUndoRule(movement, currentUser?.id),
+    [currentUser, offline]
+  );
+
+  const value = useMemo<InventoryContextData>(
     () => ({
       ready,
       items: state.items,
       movements: state.movements,
+      offline,
+      refreshing,
+      refresh,
       addItem,
       dispatchItem,
+      undoMovement,
+      canUndo,
     }),
-    [ready, state, addItem, dispatchItem]
+    [ready, state, offline, refreshing, refresh, addItem, dispatchItem, undoMovement, canUndo]
   );
 
   return <InventoryContext.Provider value={value}>{children}</InventoryContext.Provider>;

@@ -13,10 +13,12 @@ import {
 } from '../types/inventory';
 import { DonationFormErrors, validateDonationForm } from '../domain/inventory';
 import { maskDateBR } from '../domain/date';
+import { haptics } from '../services/haptics';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 
 export interface AddDonationScreenProps {
-  onAddDonation: (item: NewDonationInput) => void;
+  /** Pode ser assíncrono: o botão mostra carregamento até concluir. */
+  onAddDonation: (item: NewDonationInput) => Promise<void> | void;
   onCancel?: () => void;
 }
 
@@ -42,6 +44,7 @@ export const AddDonationScreen: React.FC<AddDonationScreenProps> = ({
   const [source, setSource] = useState('');
   const [location, setLocation] = useState('');
   const [errors, setErrors] = useState<DonationFormErrors>({});
+  const [submitting, setSubmitting] = useState(false);
 
   const numericQty = parseInt(quantity, 10) || 0;
 
@@ -59,23 +62,30 @@ export const AddDonationScreen: React.FC<AddDonationScreenProps> = ({
     clearError('quantity');
   };
 
-  const handleSubmit = () => {
+  const handleSubmit = async () => {
+    if (submitting) return;
     const result = validateDonationForm({ name, quantity, expirationDate, isNonPerishable });
     if (!result.isValid) {
       setErrors(result.errors);
+      haptics.warning();
       return;
     }
 
-    onAddDonation({
-      name: name.trim(),
-      category,
-      quantity: result.quantity!,
-      unit,
-      expirationDate: isNonPerishable ? undefined : result.expirationDateISO,
-      isNonPerishable,
-      source: source.trim() || undefined,
-      location: location.trim() || undefined,
-    });
+    setSubmitting(true);
+    try {
+      await onAddDonation({
+        name: name.trim(),
+        category,
+        quantity: result.quantity!,
+        unit,
+        expirationDate: isNonPerishable ? undefined : result.expirationDateISO,
+        isNonPerishable,
+        source: source.trim() || undefined,
+        location: location.trim() || undefined,
+      });
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
@@ -291,6 +301,8 @@ export const AddDonationScreen: React.FC<AddDonationScreenProps> = ({
           <Button
             title="Confirmar Entrada"
             onPress={handleSubmit}
+            loading={submitting}
+            testID="entry-submit"
             icon={
               <MaterialCommunityIcons name="check-circle-outline" size={20} color={colors.onPrimary} />
             }

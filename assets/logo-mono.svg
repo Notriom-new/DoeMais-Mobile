@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- abas da caixa (atrás do coração) -->
+  <path d="M262 506 L512 506 L432 404 L176 440 Z" fill="rgba(255,255,255,0.7)"/>
+  <path d="M762 506 L512 506 L592 404 L848 440 Z" fill="rgba(255,255,255,0.7)"/>
+  <!-- coração entrando na caixa -->
+  <g transform="translate(332 196) scale(3.6)">
+    <path d="M50 90 C 22 70, 4 52, 4 32 C 4 17, 15 6, 29 6 C 39 6, 46 12, 50 20 C 54 12, 61 6, 71 6 C 85 6, 96 17, 96 32 C 96 52, 78 70, 50 90 Z" fill="#FFFFFF"/>
+    <path d="M50 90 C 22 70, 4 52, 4 32 C 4 26, 6 20, 9 16 C 12 44, 30 64, 50 78 Z" fill="#F59E0B" opacity="0.55"/>
+  </g>
+  <!-- frente da caixa -->
+  <path d="M262 500 H762 V772 Q762 820 714 820 H310 Q262 820 262 772 Z" fill="#FFFFFF"/>
+  <path d="M262 500 H762 V540 H262 Z" fill="rgba(255,255,255,0.7)" opacity="0.6"/>
+  <!-- selo "+" (Mais) -->
+  <circle cx="706" cy="262" r="78" fill="#FFFFFF"/>
+  <rect x="690" y="214" width="32" height="96" rx="16" fill="#10B981"/>
+  <rect x="658" y="246" width="96" height="32" rx="16" fill="#10B981"/>
+</svg>
