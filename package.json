@@ -25,6 +25,7 @@
     "expo": "~52.0.37",
     "expo-asset": "~11.0.5",
     "expo-crypto": "~14.0.2",
+    "expo-file-system": "~18.0.12",
     "expo-font": "~13.0.4",
     "expo-haptics": "~14.0.1",
     "expo-image-manipulator": "~13.0.6",

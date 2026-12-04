@@ -47,6 +47,7 @@ Cada módulo e regra foi desenvolvido estritamente seguindo o ciclo:
 - ✅ "Lembrar nesta unidade" mantém a sessão entre aberturas do app; desmarcado, a sessão acaba ao fechar.
 - ✅ **Biometria opcional**: depois do login (com "lembrar" ligado) o app pergunta se quer entrar com digital/rosto; a escolha pode ser mudada no Perfil. Ativada, o app pede a biometria ao abrir e ao voltar depois de **5 minutos** em segundo plano (`UnlockScreen`, com "Usar outra conta").
 - ✅ Após 5 tentativas erradas o login fica bloqueado por 30 s.
+- ✅ Sair da conta apaga do aparelho a cópia offline do estoque (que tem nomes de beneficiários).
 - ✅ Com Supabase: confirmação de e-mail com botão **"Reenviar e-mail de confirmação"**, **recuperação de senha por código** (6 dígitos por e-mail), aviso "Sua sessão expirou" quando o servidor encerra a sessão, e **abertura sem internet** usando o perfil salvo no último login.
 
 ### 2.1 Cadastro de ONG com CNPJ e convite de voluntários (`src/domain/organization.ts`)
@@ -60,19 +61,19 @@ Cada módulo e regra foi desenvolvido estritamente seguindo o ciclo:
 > A autenticação funciona em dois modos — veja [Modos de operação](#-modos-de-operação).
 
 ### 3. Cadastro de Item e Entradas (`src/screens/AddDonationScreen.tsx`)
-- ✅ Cadastro de doações com Nome, Categoria (Alimentos, Higiene, Vestuário, Medicamentos), Quantidade (stepper ou digitação), Unidade (Unidades, Kg, Litros, Fardos), Origem e Local no galpão.
+- ✅ Cadastro de doações com Nome, Categoria (Alimentos, Higiene, Vestuário, Medicamentos), Quantidade (stepper ou digitação; começa em 1 e é sempre um número inteiro), Unidade (Unidades, Kg, Litros, Fardos), Origem e Local no galpão.
 - ✅ Validade digitada como **DD/MM/AAAA** (com máscara), validada (datas inexistentes e itens já vencidos são recusados) ou opção "não perecível".
 - ✅ Entradas do mesmo lote (nome + categoria + unidade + validade) somam ao saldo; validades diferentes viram lotes separados (FIFO).
 - ✅ **Foto do item** opcional (câmera ou galeria), recortada e reduzida para 320 px. Sem foto, o app mostra uma ilustração da categoria; os itens de demonstração já vêm ilustrados (`assets/items/`, gerados por `npm run illustrations`).
 
 ### 4. Saídas / Distribuição (`src/screens/ExitDonationScreen.tsx`)
 - ✅ Itens listados em ordem **FIFO/FEFO** (vence primeiro, sai primeiro); itens zerados não aparecem.
-- ✅ Controle numérico touch com presets rápidos (1, 5, 10, Tudo).
+- ✅ Quantidade digitável (limitada ao saldo) ou por toque: +/− e atalhos rápidos (1, 5, 10, Tudo).
 - ✅ Bloqueio de baixa acima do estoque disponível com feedback em tempo real.
 - ✅ Motivo da saída (Família direta, Cesta emergencial, Repasse institucional, Descarte) e beneficiário obrigatório (exceto descarte).
 
 ### 5. Inventário Central (`src/screens/InventoryScreen.tsx`)
-- ✅ Bento Grid de métricas: total em estoque, itens críticos, vencendo em 7 dias (e vencidos).
+- ✅ Bento Grid de métricas: itens com saldo (contagem de lotes — somar quantidades misturaria unidades, kg, litros e fardos), itens críticos, vencendo em 7 dias (e vencidos).
 - ✅ Filtros por categoria e busca por nome/local/origem que ignora acentos e maiúsculas.
 - ✅ Ordenação por validade, nome ou quantidade.
 - ✅ Badges de triagem: "Normal", "Estoque Baixo", "Vencendo", "Vencido" e "Sem estoque".
@@ -82,6 +83,9 @@ Cada módulo e regra foi desenvolvido estritamente seguindo o ciclo:
 
 ### 6. Persistência e histórico (`src/context/InventoryContext.tsx`)
 - ✅ Estoque e movimentações salvos no aparelho (`AsyncStorage`) — nada se perde ao fechar o app.
+  - As fotos ficam como arquivos na pasta do app (`src/services/photoStore.ts`); o estoque guarda só o caminho, para o JSON não crescer além do que o Android consegue ler. Estoques antigos com a foto embutida são migrados sozinhos.
+  - Falha ao ler o armazenamento **não recria os dados de exemplo por cima** do que está salvo: o app mostra um aviso e pede para tentar de novo. Falha ao gravar cancela a operação (o saldo não muda).
+  - As operações são feitas uma por vez, e os botões de salvar ignoram o segundo toque: toques rápidos não duplicam registros.
 - ✅ Cada movimentação registra item, quantidade, unidade, motivo, beneficiário, responsável e data/hora (aba Perfil).
 - ✅ Regras de entrada/saída são funções puras (`applyEntry` / `applyExit`) testadas isoladamente.
 - ✅ No modo Supabase, o estoque é compartilhado entre os aparelhos da ONG e atualiza em tempo real; sem rede, mostra a última cópia baixada (somente leitura, com aviso "offline").
@@ -91,7 +95,7 @@ Cada módulo e regra foi desenvolvido estritamente seguindo o ciclo:
   - É um **estorno auditável**: cria a movimentação inversa ("Estorno") e marca a original como "Desfeita" — nada é apagado.
   - Só quem registrou pode desfazer, uma vez, em até **15 minutos**. Entrada cujo saldo já foi distribuído não pode ser desfeita; entrada que criou o item (ex.: nome digitado errado) remove o item.
   - As mesmas regras existem no app (`applyUndo`) e no banco (`undo_movement`), testadas nos dois lados.
-- ✅ **Confirmações** (`needsExitConfirmation`): descarte sempre pede confirmação; saídas que zeram o item ou que são grandes (≥ 10 unidades e ≥ 50% do saldo) também. Sair da conta pede confirmação.
+- ✅ **Confirmações** (`needsExitConfirmation`): descarte sempre pede confirmação; saídas que zeram o item (com mais de 1 unidade) ou que são grandes (≥ 10 unidades e ≥ 50% do saldo) também. Sair da conta pede confirmação.
 - ✅ **Feedback visual**: snackbars no lugar de `Alert`, vibração leve (`expo-haptics`) em sucesso/erro, botões com animação ao toque e estados de carregamento, "puxar para atualizar" no inventário.
 
 ---
@@ -119,7 +123,7 @@ O app escolhe o backend sozinho (`src/services/backend/index.ts`):
 
 **Segurança:** o cliente não escreve direto nas tabelas. Toda alteração de saldo passa pelas funções `register_entry`, `register_exit` e `undo_movement` (SECURITY DEFINER, com trava de linha), que validam ONG, saldo e regras de estorno. A *anon key* é pública por design.
 
-> Limitações atuais: no modo Supabase, registrar entradas/saídas exige conexão (não há fila de envio offline). As fotos dos itens ficam no próprio registro (data URI, ~20–40 KB); para muitas fotos, vale migrar para o Supabase Storage. A consulta automática de CNPJ ainda não cobre o formato alfanumérico.
+> Limitações atuais: no modo Supabase, registrar entradas/saídas exige conexão (não há fila de envio offline). No Supabase, as fotos ficam no próprio registro do item (data URI, ~20–40 KB) e vêm junto em cada recarga do estoque; para muitas fotos, vale migrar para o Supabase Storage. Quantidades são inteiras (também para Kg e Litros). A consulta automática de CNPJ ainda não cobre o formato alfanumérico.
 
 ---
 
@@ -146,7 +150,8 @@ src/
 │   ├── ItemDetailSheet.tsx # Ficha do item (foto, saldo, movimentações, atalhos)
 │   ├── ItemImage.tsx    # Foto do item ou ilustração da categoria
 │   ├── OrganizationCard.tsx # Dados da ONG e código de convite (Perfil)
-│   └── Snackbar.tsx     # Aviso inferior com ação "Desfazer"
+│   ├── Snackbar.tsx     # Aviso inferior com ação "Desfazer"
+│   └── statusBadges.ts  # Status do item -> rótulo/cor do badge
 ├── context/
 │   ├── AuthContext.tsx      # Sessão, "lembrar", bloqueio por biometria, recuperação de senha
 │   ├── FeedbackContext.tsx  # showSnackbar() e confirm() para qualquer tela
@@ -171,6 +176,7 @@ src/
 │   ├── cnpjLookup.ts    # Consulta de CNPJ na BrasilAPI
 │   ├── haptics.ts       # Vibração de feedback
 │   ├── photo.ts         # Foto do item (câmera/galeria, recorte e compressão)
+│   ├── photoStore.ts    # Fotos do modo offline salvas como arquivos
 │   └── storage.ts       # Persistência local (AsyncStorage)
 ├── theme/               # Tokens de design baseados no DESIGN.md
 └── types/               # Tipagens e interfaces TypeScript
@@ -183,13 +189,15 @@ index.js                 # Ponto de entrada do Expo
 ## 🚀 Como Executar o Projeto
 
 ### Pré-requisitos
-- Node.js (v18+)
+- Node.js 20 LTS (o mesmo do CI)
 - npm ou yarn
 
 ### 1. Instalação das Dependências
 ```bash
 npm install
 ```
+
+Para usar o servidor compartilhado, copie `.env.example` para `.env` e preencha as variáveis do Supabase (veja [Modos de operação](#-modos-de-operação)). Sem `.env`, o app abre no modo demonstração.
 
 ### 2. Executar a Suíte de Testes (TDD)
 ```bash
@@ -235,3 +243,5 @@ A senha de demonstração vale **apenas** para essas duas contas e **só no modo
 ## 📦 Builds
 
 Os arquivos `.aab`/`.apk` são gerados pelo EAS (`eas build -p android --profile production`) e **não** devem ser versionados — veja `MANUAL_PUBLICACAO_PLAYSTORE.md`.
+
+> ⚠️ O `.env` está no `.gitignore` e **não vai para o build do EAS**. Sem configurar `EXPO_PUBLIC_SUPABASE_URL` e `EXPO_PUBLIC_SUPABASE_ANON_KEY` no EAS (passo 4 do manual), o app publicado abre no modo demonstração.

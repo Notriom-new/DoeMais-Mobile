@@ -74,21 +74,58 @@ describe('ExitDonationScreen Component (TDD)', () => {
     const { getByTestId } = renderScreen();
     const qty = () => getByTestId('exit-qty-value');
 
-    expect(qty()).toHaveTextContent('1');
+    expect(qty()).toHaveProp('value', '1');
     fireEvent.press(getByTestId('exit-plus-btn'));
-    expect(qty()).toHaveTextContent('2');
+    expect(qty()).toHaveProp('value', '2');
     fireEvent.press(getByTestId('exit-minus-btn'));
-    expect(qty()).toHaveTextContent('1');
+    expect(qty()).toHaveProp('value', '1');
   });
 
   it('deve impedir que a quantidade de saída ultrapasse o saldo disponível em estoque', () => {
     const { getByText, getByTestId } = renderScreen();
 
     fireEvent.press(getByText('Tudo'));
-    expect(getByTestId('exit-qty-value')).toHaveTextContent('18');
+    expect(getByTestId('exit-qty-value')).toHaveProp('value', '18');
 
     fireEvent.press(getByTestId('exit-plus-btn'));
-    expect(getByTestId('exit-qty-value')).toHaveTextContent('18');
+    expect(getByTestId('exit-qty-value')).toHaveProp('value', '18');
+  });
+
+  it('permite digitar a quantidade, limitada ao saldo', async () => {
+    const { getByTestId, getByText, getByPlaceholderText } = renderScreen();
+    const qty = getByTestId('exit-qty-value');
+
+    fireEvent.changeText(qty, '7');
+    expect(getByTestId('exit-qty-value')).toHaveProp('value', '7');
+
+    fireEvent.changeText(qty, '999');
+    expect(getByTestId('exit-qty-value')).toHaveProp('value', '18');
+
+    fireEvent.changeText(qty, '');
+    fireEvent.changeText(getByPlaceholderText(/Nome, família ou instituição/), 'Família Souza');
+    fireEvent.press(getByText('Confirmar Distribuição'));
+    expect(getByText('Informe a quantidade para baixa.')).toBeTruthy();
+    expect(mockOnConfirmExit).not.toHaveBeenCalled();
+
+    fireEvent.changeText(qty, '3');
+    fireEvent.press(getByText('Confirmar Distribuição'));
+    await waitFor(() =>
+      expect(mockOnConfirmExit).toHaveBeenCalledWith(expect.objectContaining({ quantity: 3 }))
+    );
+  });
+
+  it('dois toques rápidos em confirmar registram a saída uma única vez', async () => {
+    let finish: () => void = () => undefined;
+    mockOnConfirmExit.mockImplementationOnce(() => new Promise<void>((r) => (finish = r)));
+    const { getByText, getByPlaceholderText } = renderScreen();
+    fireEvent.changeText(getByPlaceholderText(/Nome, família ou instituição/), 'Família Souza');
+
+    const confirmBtn = getByText('Confirmar Distribuição');
+    fireEvent.press(confirmBtn);
+    fireEvent.press(confirmBtn);
+    await waitFor(() => expect(mockOnConfirmExit).toHaveBeenCalledTimes(1));
+    finish();
+    await waitFor(() => expect(mockOnConfirmExit).toHaveBeenCalledTimes(1));
   });
 
   it('deve exigir o beneficiário para distribuições (exceto descarte)', () => {

@@ -98,8 +98,135 @@ describe('backend local: ONGs e convites', () => {
 
     const photo = 'data:image/jpeg;base64,AAAA';
     const updated = await inventory.setItemImage(demo, demoItems[0].id, photo);
-    expect(updated.image).toBe(photo);
-    expect((await inventory.load(demo)).items[0].image).toBe(photo);
+    // A foto vira arquivo; o estoque guarda só o caminho.
+    expect(updated.image).toMatch(/^file:\/\/\/docs\/item-photos\/.+\.jpg$/);
+    expect(files.get(updated.image!)).toBe('AAAA');
+    expect((await inventory.load(demo)).items[0].image).toBe(updated.image);
     expect((await inventory.setItemImage(demo, demoItems[0].id, null)).image).toBeUndefined();
+    expect(files.has(updated.image!)).toBe(false); // arquivo antigo apagado
+  });
+});
+
+// Arquivos em memória criados pelo mock de expo-file-system (jest.setup.js).
+const files: Map<string, string> = (global as any).__mockFiles;
+
+const demoUser = {
+  id: 'usr-1',
+  name: 'Helena Santos',
+  email: 'coordenador@esperancaviva.org',
+  role: 'COORDINATOR' as const,
+  ongId: 'ong-1',
+  ongName: 'ONG Esperança Viva',
+};
+
+const entry = (overrides = {}) => ({
+  name: 'Feijão Preto',
+  category: 'Alimentos' as const,
+  quantity: 5,
+  unit: 'Unidades' as const,
+  isNonPerishable: true,
+  ...overrides,
+});
+
+describe('backend local: integridade dos dados', () => {
+  beforeEach(async () => {
+    await AsyncStorage.clear();
+    __resetAuthCacheForTests();
+    files.clear();
+  });
+
+  it('falha ao ler o estoque não recria o exemplo por cima dos dados salvos', async () => {
+    const inventory = createLocalInventory();
+    await inventory.registerEntry(demoUser, entry());
+    const before = await AsyncStorage.getItem('@doemais/inventory/v1');
+
+    jest.spyOn(AsyncStorage, 'getItem').mockRejectedValueOnce(new Error('Row too big'));
+    await expect(createLocalInventory().load(demoUser)).rejects.toThrow(
+      'Não foi possível ler os dados salvos'
+    );
+    expect(await AsyncStorage.getItem('@doemais/inventory/v1')).toBe(before);
+  });
+
+  it('JSON corrompido também é erro, não "primeiro uso"', async () => {
+    await AsyncStorage.setItem('@doemais/inventory/v1', '{quebrado');
+    await expect(createLocalInventory().load(demoUser)).rejects.toThrow('Nada foi apagado');
+    expect(await AsyncStorage.getItem('@doemais/inventory/v1')).toBe('{quebrado');
+  });
+
+  it('falha ao ler as contas não apaga os cadastros', async () => {
+    const auth = createLocalAuth();
+    await auth.signUp({ name: 'João', email: 'joao@gmail.com', password: 'segredo123', inviteCode: 'ESPV26' });
+    __resetAuthCacheForTests();
+
+    jest.spyOn(AsyncStorage, 'getItem').mockRejectedValueOnce(new Error('I/O'));
+    await expect(auth.signIn('joao@gmail.com', 'segredo123')).rejects.toThrow('Nada foi apagado');
+
+    await expect(auth.signIn('joao@gmail.com', 'segredo123')).resolves.toEqual(
+      expect.objectContaining({ email: 'joao@gmail.com' })
+    );
+  });
+
+  it('falha ao gravar rejeita a operação e não altera o saldo', async () => {
+    const inventory = createLocalInventory();
+    const items = (await inventory.load(demoUser)).items;
+    const arroz = items.find((it) => it.id === 'item-1')!;
+
+    jest.spyOn(AsyncStorage, 'setItem').mockRejectedValueOnce(new Error('disk full'));
+    await expect(
+      inventory.registerExit(demoUser, { itemId: 'item-1', quantity: 5, reason: 'descarte' })
+    ).rejects.toThrow('A operação não foi registrada');
+
+    const after = await inventory.load(demoUser);
+    expect(after.items.find((it) => it.id === 'item-1')!.quantity).toBe(arroz.quantity);
+    expect(after.movements).toHaveLength(0);
+  });
+
+  it('operações simultâneas não se sobrescrevem', async () => {
+    const inventory = createLocalInventory();
+    await inventory.load(demoUser);
+
+    await Promise.all([
+      inventory.registerEntry(demoUser, entry()),
+      inventory.registerEntry(demoUser, entry()),
+      inventory.registerExit(demoUser, { itemId: 'item-1', quantity: 1, reason: 'descarte' }),
+      inventory.registerExit(demoUser, { itemId: 'item-1', quantity: 1, reason: 'descarte' }),
+    ]);
+
+    const { items, movements } = await inventory.load(demoUser);
+    expect(items.find((it) => it.name === 'Feijão Preto')!.quantity).toBe(10);
+    expect(items.find((it) => it.id === 'item-1')!.quantity).toBe(143);
+    expect(movements).toHaveLength(4);
+  });
+
+  it('entrada com foto salva arquivo; desfazer a entrada que criou o item apaga a foto', async () => {
+    const inventory = createLocalInventory();
+    const { item, movement } = await inventory.registerEntry(
+      demoUser,
+      entry({ image: 'data:image/jpeg;base64,FOTO' })
+    );
+    expect(item.image).toMatch(/^file:\/\//);
+    expect(await AsyncStorage.getItem('@doemais/inventory/v1')).not.toContain('base64');
+
+    // mesmo lote com outra foto: mantém a primeira e não deixa arquivo órfão
+    await inventory.registerEntry(demoUser, entry({ image: 'data:image/jpeg;base64,OUTRA' }));
+    expect([...files.values()]).toEqual(['FOTO']);
+
+    await inventory.undo(demoUser, (await inventory.load(demoUser)).movements[0].id);
+    const result = await inventory.undo(demoUser, movement.id);
+    expect(result.itemDeleted).toBe(true);
+    expect(files.size).toBe(0);
+  });
+
+  it('estoque antigo com fotos dentro do JSON é migrado para arquivos', async () => {
+    const inventory = createLocalInventory();
+    await inventory.load(demoUser);
+    const saved = JSON.parse((await AsyncStorage.getItem('@doemais/inventory/v1'))!);
+    saved.items[0].image = 'data:image/jpeg;base64,ANTIGA';
+    await AsyncStorage.setItem('@doemais/inventory/v1', JSON.stringify(saved));
+
+    const { items } = await createLocalInventory().load(demoUser);
+    expect(items[0].image).toMatch(/^file:\/\//);
+    expect(files.get(items[0].image!)).toBe('ANTIGA');
+    expect(await AsyncStorage.getItem('@doemais/inventory/v1')).not.toContain('base64');
   });
 });

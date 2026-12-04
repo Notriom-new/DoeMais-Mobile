@@ -134,7 +134,7 @@ describe('InventoryScreen Component (TDD)', () => {
   it('deve contabilizar as métricas do dashboard', () => {
     const { getByTestId } = render(<InventoryScreen items={mockInventory} />);
 
-    expect(getByTestId('metric-total')).toHaveTextContent('223');
+    expect(getByTestId('metric-total')).toHaveTextContent('4');
     expect(getByTestId('metric-low')).toHaveTextContent('1');
     expect(getByTestId('metric-expiring')).toHaveTextContent('1');
   });

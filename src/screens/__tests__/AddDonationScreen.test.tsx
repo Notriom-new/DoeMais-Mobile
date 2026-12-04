@@ -1,5 +1,5 @@
 import React from 'react';
-import { render, fireEvent, waitFor } from '@testing-library/react-native';
+import { render, fireEvent, waitFor, act } from '@testing-library/react-native';
 import { AddDonationScreen } from '../AddDonationScreen';
 
 describe('AddDonationScreen Component (TDD)', () => {
@@ -62,7 +62,7 @@ describe('AddDonationScreen Component (TDD)', () => {
         expect.objectContaining({
           name: 'Feijão Preto Tipo 1 (1kg)',
           category: 'Vestuário',
-          quantity: 10,
+          quantity: 1,
           unit: 'Unidades',
           expirationDate: '2099-12-31',
         })
@@ -148,13 +148,33 @@ describe('AddDonationScreen Component (TDD)', () => {
     const btnPlus = getByTestId('qty-plus-btn');
     const btnMinus = getByTestId('qty-minus-btn');
 
-    // Valor inicial é 10
-    expect(getByDisplayValue('10')).toBeTruthy();
+    // Valor inicial é 1 (um padrão alto era confirmado sem querer)
+    expect(getByDisplayValue('1')).toBeTruthy();
 
     fireEvent.press(btnPlus);
-    expect(getByDisplayValue('11')).toBeTruthy();
+    expect(getByDisplayValue('2')).toBeTruthy();
 
     fireEvent.press(btnMinus);
-    expect(getByDisplayValue('10')).toBeTruthy();
+    expect(getByDisplayValue('1')).toBeTruthy();
+
+    // não desce abaixo de 1
+    fireEvent.press(btnMinus);
+    expect(getByDisplayValue('1')).toBeTruthy();
+  });
+
+  it('dois toques rápidos em salvar registram a entrada uma única vez', async () => {
+    let finish: () => void = () => undefined;
+    const slowAdd = jest.fn(() => new Promise<void>((resolve) => (finish = resolve)));
+    const { getByPlaceholderText, getByText } = render(
+      <AddDonationScreen onAddDonation={slowAdd} onCancel={mockOnCancel} />
+    );
+    fireEvent.changeText(getByPlaceholderText(/Arroz Agulhinha/i), 'Feijão');
+    fireEvent.changeText(getByPlaceholderText('DD/MM/AAAA'), '31122099');
+
+    const save = getByText('Confirmar Entrada');
+    fireEvent.press(save);
+    fireEvent.press(save);
+    expect(slowAdd).toHaveBeenCalledTimes(1);
+    await act(async () => finish());
   });
 });

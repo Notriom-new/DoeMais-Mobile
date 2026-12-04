@@ -88,9 +88,3 @@ export interface UndoResult {
 
 /** Janela para desfazer uma movimentação. */
 export const UNDO_WINDOW_MINUTES = 15;
-
-export interface InventoryStats {
-  totalItems: number;
-  lowStockCount: number;
-  expiringCount: number;
-}

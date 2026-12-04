@@ -21,7 +21,16 @@ import {
 import { applyEntry, applyExit, applyUndo } from '../../domain/inventory';
 import { addDaysISO } from '../../domain/date';
 import { createId } from '../../domain/ids';
-import { inventoryKey, readJSON, removeKey, STORAGE_KEYS, writeJSON } from '../storage';
+import {
+  inventoryKey,
+  readJSON,
+  readJSONStrict,
+  removeKey,
+  STORAGE_KEYS,
+  writeJSON,
+  writeJSONStrict,
+} from '../storage';
+import { deletePhoto, isDataUri, persistPhoto } from '../photoStore';
 import { AuthBackend, Backend, InventoryBackend, InventorySnapshot } from './types';
 
 /** Máximo de movimentações guardadas no histórico local. */
@@ -118,15 +127,15 @@ export function buildDemoItems(today: Date = new Date()): DonationItem[] {
 // ---------------------------------------------------------------------------
 
 async function loadOrganizations(): Promise<Organization[]> {
-  const stored = await readJSON<Organization[]>(STORAGE_KEYS.organizations);
+  const stored = await readJSONStrict<Organization[]>(STORAGE_KEYS.organizations);
   if (stored && stored.length > 0) return stored;
   const seeded = [LOCAL_ORG];
-  await writeJSON(STORAGE_KEYS.organizations, seeded);
+  await writeJSONStrict(STORAGE_KEYS.organizations, seeded);
   return seeded;
 }
 
 async function saveOrganizations(orgs: Organization[]): Promise<void> {
-  await writeJSON(STORAGE_KEYS.organizations, orgs);
+  await writeJSONStrict(STORAGE_KEYS.organizations, orgs);
 }
 
 function uniqueInviteCode(orgs: Organization[]): string {
@@ -268,84 +277,153 @@ function withDemoImages(ongId: string, saved: InventorySnapshot | null): Invento
   };
 }
 
+/**
+ * Estoques salvos antes das fotos virarem arquivos guardavam a foto inteira (data URI)
+ * no JSON. Move essas fotos para arquivos, deixando o JSON pequeno.
+ */
+async function withPhotosAsFiles(saved: InventorySnapshot): Promise<InventorySnapshot | null> {
+  if (!saved.items.some((it) => isDataUri(it.image))) return null;
+  const items: DonationItem[] = [];
+  for (const it of saved.items) {
+    items.push(isDataUri(it.image) ? { ...it, image: await persistPhoto(it.image) } : it);
+  }
+  return { ...saved, items };
+}
+
 export function createLocalInventory(): InventoryBackend {
   /** Cópia em memória do estoque de cada ONG já aberta. */
   const snapshots = new Map<string, InventorySnapshot>();
 
+  /**
+   * Uma operação por vez: cada uma lê o estado deixado pela anterior.
+   * Sem isso, dois toques rápidos leriam o mesmo saldo e um sobrescreveria o outro.
+   */
+  let queue: Promise<unknown> = Promise.resolve();
+  const serial = <T>(task: () => Promise<T>): Promise<T> => {
+    const run = queue.then(task, task);
+    queue = run.catch(() => undefined);
+    return run;
+  };
+
+  /** Grava no aparelho; só depois atualiza a memória (falha = nada muda). */
   const save = async (ongId: string, next: InventorySnapshot) => {
     const trimmed = { items: next.items, movements: next.movements.slice(0, MAX_MOVEMENTS) };
+    await writeJSONStrict(inventoryKey(ongId), trimmed);
     snapshots.set(ongId, trimmed);
-    await writeJSON(inventoryKey(ongId), trimmed);
   };
 
   const current = async (ongId: string): Promise<InventorySnapshot> => {
     const cached = snapshots.get(ongId);
     if (cached) return cached;
-    const saved = withDemoImages(ongId, await readJSON<InventorySnapshot>(inventoryKey(ongId)));
-    // Só a ONG de demonstração começa com estoque de exemplo; ONGs novas começam vazias.
-    const snapshot = saved ?? {
-      items: ongId === LOCAL_ORG.id ? buildDemoItems() : [],
-      movements: [],
-    };
-    snapshots.set(ongId, snapshot);
-    if (!saved) await writeJSON(inventoryKey(ongId), snapshot);
-    return snapshot;
+    // Leitura estrita: se falhar, o erro sobe para a tela. Nunca recriamos o estoque
+    // de exemplo por cima de dados que existem mas não puderam ser lidos.
+    const saved = withDemoImages(
+      ongId,
+      await readJSONStrict<InventorySnapshot>(inventoryKey(ongId))
+    );
+    if (!saved) {
+      // Primeiro uso: só a ONG de demonstração começa com estoque de exemplo.
+      const fresh = { items: ongId === LOCAL_ORG.id ? buildDemoItems() : [], movements: [] };
+      await save(ongId, fresh);
+      return fresh;
+    }
+    const migrated = await withPhotosAsFiles(saved);
+    if (migrated) {
+      try {
+        await save(ongId, migrated);
+        return migrated;
+      } catch {
+        // Sem espaço para regravar: segue com o formato antigo, que ainda é válido.
+      }
+    }
+    snapshots.set(ongId, saved);
+    return saved;
   };
 
   return {
     mode: 'local',
 
-    async load(user) {
-      snapshots.delete(user.ongId); // relê do disco
-      return current(user.ongId);
-    },
-
-    async registerEntry(user, data) {
-      const state = await current(user.ongId);
-      const result = applyEntry(state.items, data, actorOf(user));
-      await save(user.ongId, {
-        items: result.items,
-        movements: [result.movement, ...state.movements],
+    load(user) {
+      return serial(async () => {
+        snapshots.delete(user.ongId); // relê do disco
+        return current(user.ongId);
       });
-      return { item: result.item, movement: result.movement };
     },
 
-    async registerExit(user, data) {
-      const state = await current(user.ongId);
-      const result = applyExit(state.items, data, actorOf(user));
-      await save(user.ongId, {
-        items: result.items,
-        movements: [result.movement, ...state.movements],
+    registerEntry(user, data) {
+      return serial(async () => {
+        const state = await current(user.ongId);
+        const photo = await persistPhoto(data.image);
+        let result;
+        try {
+          result = applyEntry(state.items, { ...data, image: photo }, actorOf(user));
+          await save(user.ongId, {
+            items: result.items,
+            movements: [result.movement, ...state.movements],
+          });
+        } catch (err) {
+          if (photo !== data.image) await deletePhoto(photo);
+          throw err;
+        }
+        // Lote que já tinha foto mantém a dele: a nova não é usada.
+        if (photo !== data.image && result.item.image !== photo) await deletePhoto(photo);
+        return { item: result.item, movement: result.movement };
       });
-      return { item: result.item, movement: result.movement };
     },
 
-    async undo(user, movementId) {
-      const state = await current(user.ongId);
-      const { items, movements, ...result } = applyUndo(
-        state.items,
-        state.movements,
-        movementId,
-        actorOf(user)
-      );
-      await save(user.ongId, { items, movements });
-      return result;
-    },
-
-    async setItemImage(user, itemId, image) {
-      const state = await current(user.ongId);
-      const item = state.items.find((it) => it.id === itemId);
-      if (!item) throw new Error('Item não encontrado no estoque.');
-      const updated: DonationItem = {
-        ...item,
-        image: image ?? undefined,
-        updatedAt: new Date().toISOString(),
-      };
-      await save(user.ongId, {
-        items: state.items.map((it) => (it.id === itemId ? updated : it)),
-        movements: state.movements,
+    registerExit(user, data) {
+      return serial(async () => {
+        const state = await current(user.ongId);
+        const result = applyExit(state.items, data, actorOf(user));
+        await save(user.ongId, {
+          items: result.items,
+          movements: [result.movement, ...state.movements],
+        });
+        return { item: result.item, movement: result.movement };
       });
-      return updated;
+    },
+
+    undo(user, movementId) {
+      return serial(async () => {
+        const state = await current(user.ongId);
+        const removedImage = state.items.find(
+          (it) => it.id === state.movements.find((m) => m.id === movementId)?.itemId
+        )?.image;
+        const { items, movements, ...result } = applyUndo(
+          state.items,
+          state.movements,
+          movementId,
+          actorOf(user)
+        );
+        await save(user.ongId, { items, movements });
+        if (result.itemDeleted) await deletePhoto(removedImage);
+        return result;
+      });
+    },
+
+    setItemImage(user, itemId, image) {
+      return serial(async () => {
+        const state = await current(user.ongId);
+        const item = state.items.find((it) => it.id === itemId);
+        if (!item) throw new Error('Item não encontrado no estoque.');
+        const photo = await persistPhoto(image ?? undefined);
+        const updated: DonationItem = {
+          ...item,
+          image: photo,
+          updatedAt: new Date().toISOString(),
+        };
+        try {
+          await save(user.ongId, {
+            items: state.items.map((it) => (it.id === itemId ? updated : it)),
+            movements: state.movements,
+          });
+        } catch (err) {
+          if (photo !== image) await deletePhoto(photo);
+          throw err;
+        }
+        if (item.image !== photo) await deletePhoto(item.image);
+        return updated;
+      });
     },
 
     subscribe() {

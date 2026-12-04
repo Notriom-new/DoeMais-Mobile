@@ -225,6 +225,7 @@ const MainNavigator: React.FC = () => {
             onRefresh={inventory.refresh}
             refreshing={inventory.refreshing}
             offline={inventory.offline}
+            loadError={inventory.loadError}
           />
         )}
 

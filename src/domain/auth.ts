@@ -1,6 +1,6 @@
 import * as Crypto from 'expo-crypto';
 import { AuthValidationResult, UserProfile } from '../types/auth';
-import { readJSON, writeJSON, STORAGE_KEYS } from '../services/storage';
+import { readJSONStrict, writeJSONStrict, STORAGE_KEYS } from '../services/storage';
 import { createId } from './ids';
 
 /**
@@ -63,7 +63,9 @@ let usersCache: StoredUser[] | null = null;
 async function loadUsers(): Promise<StoredUser[]> {
   if (usersCache) return usersCache;
 
-  const stored = await readJSON<StoredUser[]>(STORAGE_KEYS.users);
+  // Leitura estrita: se falhar, lança erro em vez de recriar as contas de demonstração
+  // por cima das contas já cadastradas.
+  const stored = await readJSONStrict<StoredUser[]>(STORAGE_KEYS.users);
   if (stored && stored.length > 0) {
     usersCache = stored;
     return stored;
@@ -75,13 +77,14 @@ async function loadUsers(): Promise<StoredUser[]> {
     seeded.push({ ...demo, salt, passwordHash: await hashPassword(DEMO_PASSWORD, salt) });
   }
   usersCache = seeded;
-  await writeJSON(STORAGE_KEYS.users, seeded);
+  await writeJSONStrict(STORAGE_KEYS.users, seeded);
   return seeded;
 }
 
 async function saveUsers(users: StoredUser[]): Promise<void> {
+  // Grava antes de atualizar o cache: se falhar, o cadastro não "existe pela metade".
+  await writeJSONStrict(STORAGE_KEYS.users, users);
   usersCache = users;
-  await writeJSON(STORAGE_KEYS.users, users);
 }
 
 /** Apenas para testes: descarta o cache em memória. */

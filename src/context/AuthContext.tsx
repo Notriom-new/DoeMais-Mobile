@@ -227,7 +227,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode; backend?: Backe
     setLocked(false);
     setShouldOfferBiometric(false);
     try {
-      await Promise.all([auth.signOut().catch(() => undefined), removeKey(STORAGE_KEYS.remember)]);
+      // A cópia offline do estoque tem nomes de beneficiários: não deve ficar no aparelho.
+      await Promise.all([
+        auth.signOut().catch(() => undefined),
+        removeKey(STORAGE_KEYS.remember),
+        removeKey(STORAGE_KEYS.inventoryCache),
+      ]);
     } finally {
       signingOut.current = false;
     }

@@ -30,6 +30,24 @@ jest.mock('expo-crypto', () => {
   };
 });
 
+// Sistema de arquivos em memória (fotos do modo offline). global.__mockFiles permite inspecionar.
+jest.mock('expo-file-system', () => {
+  const files = new Map();
+  global.__mockFiles = files;
+  return {
+    documentDirectory: 'file:///docs/',
+    EncodingType: { Base64: 'base64', UTF8: 'utf8' },
+    getInfoAsync: jest.fn(async (uri) => ({ exists: files.has(uri) || uri.endsWith('/') })),
+    makeDirectoryAsync: jest.fn(async () => undefined),
+    writeAsStringAsync: jest.fn(async (uri, content) => {
+      files.set(uri, content);
+    }),
+    deleteAsync: jest.fn(async (uri) => {
+      files.delete(uri);
+    }),
+  };
+});
+
 // Biometria: indisponível por padrão; testes podem sobrescrever com mockResolvedValue
 jest.mock('expo-local-authentication', () => ({
   hasHardwareAsync: jest.fn(async () => false),

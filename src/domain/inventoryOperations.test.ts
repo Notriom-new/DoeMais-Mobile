@@ -153,7 +153,7 @@ describe('Inventory Domain - operações de estoque', () => {
 
     it('calcula métricas separando vencendo e vencidos e ignorando itens zerados', () => {
       expect(computeMetrics(items, REF)).toEqual({
-        totalUnits: 205,
+        itemsInStock: 4,
         lowStockCount: 1,
         expiringCount: 1,
         expiredCount: 1,

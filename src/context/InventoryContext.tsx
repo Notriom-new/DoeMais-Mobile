@@ -25,6 +25,8 @@ interface InventoryContextData {
   ready: boolean;
   items: DonationItem[];
   movements: StockMovement[];
+  /** Falha ao ler o estoque salvo no aparelho (modo local). Nada foi apagado. */
+  loadError: string | null;
   /** Sem conexão com o servidor: exibindo a última cópia salva (somente leitura). */
   offline: boolean;
   refreshing: boolean;
@@ -65,6 +67,7 @@ export const InventoryProvider: React.FC<{ children: React.ReactNode; backend?: 
   const [state, setState] = useState<InventorySnapshot>(EMPTY);
   const [ready, setReady] = useState(false);
   const [offline, setOffline] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
 
   const load = useCallback(async () => {
@@ -75,10 +78,18 @@ export const InventoryProvider: React.FC<{ children: React.ReactNode; backend?: 
       if (userRef.current?.id !== user.id) return;
       setState(snapshot);
       setOffline(false);
+      setLoadError(null);
       if (mode === 'supabase') {
         writeJSON(STORAGE_KEYS.inventoryCache, { userId: user.id, ...snapshot });
       }
-    } catch {
+    } catch (err) {
+      if (mode === 'local') {
+        // Não há servidor: a falha é do armazenamento do aparelho, não da rede.
+        if (userRef.current?.id !== user.id) return;
+        setState(EMPTY);
+        setLoadError((err as Error).message || 'Não foi possível ler o estoque salvo.');
+        return;
+      }
       const cached = await readJSON<InventorySnapshot & { userId: string }>(
         STORAGE_KEYS.inventoryCache
       );
@@ -96,6 +107,7 @@ export const InventoryProvider: React.FC<{ children: React.ReactNode; backend?: 
       setState(EMPTY);
       setReady(false);
       setOffline(false);
+      setLoadError(null);
       return;
     }
     setReady(false);
@@ -191,6 +203,7 @@ export const InventoryProvider: React.FC<{ children: React.ReactNode; backend?: 
       items: state.items,
       movements: state.movements,
       offline,
+      loadError,
       refreshing,
       refresh,
       addItem,
@@ -199,7 +212,7 @@ export const InventoryProvider: React.FC<{ children: React.ReactNode; backend?: 
       canUndo,
       setItemImage,
     }),
-    [ready, state, offline, refreshing, refresh, addItem, dispatchItem, undoMovement, canUndo,
+    [ready, state, offline, loadError, refreshing, refresh, addItem, dispatchItem, undoMovement, canUndo,
       setItemImage]
   );
 

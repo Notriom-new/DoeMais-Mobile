@@ -30,39 +30,12 @@ Este manual reúne o passo a passo técnico e operacional para gerar o pacote de
 
 ## 2. Configuração do Aplicativo
 
-Para o Android aceitar a publicação, o aplicativo precisa de um **identificador de pacote exclusivo (`package`)** e controle de versão no `app.json`.
+O `app.json` do projeto **já está configurado** para publicação: `package` (`br.org.doemais.mobile`), `versionCode`, ícone adaptativo, permissões (câmera e biometria) e os plugins de foto e biometria. Não é preciso adicionar nada; antes de cada envio, só confira:
 
-Abra o arquivo `app.json` e adicione a seção `android`:
-
-```json
-{
-  "expo": {
-    "name": "DoeMais Mobile",
-    "slug": "doemais-mobile",
-    "version": "1.0.0",
-    "orientation": "portrait",
-    "icon": "./assets/icon.png",
-    "userInterfaceStyle": "light",
-    "splash": {
-      "backgroundColor": "#F8FAFC"
-    },
-    "android": {
-      "package": "br.org.doemais.mobile",
-      "versionCode": 1,
-      "adaptiveIcon": {
-        "backgroundColor": "#10B981"
-      },
-      "permissions": [
-        "CAMERA"
-      ]
-    }
-  }
-}
-```
-
-> ⚠️ **Atenção:** 
-> - O `package` deve ser único no mundo (ex: `br.org.doemais.mobile` ou `com.notriom.doemais`).
-> - A cada nova atualização enviada à Play Store, incremente o `versionCode` (1, 2, 3...) e atualize o `version` ("1.0.1", "1.1.0").
+> ⚠️ **Atenção:**
+> - O `package` é definitivo depois da primeira publicação — não mude.
+> - A cada nova atualização enviada à Play Store, incremente o `android.versionCode` (1, 2, 3...) e atualize o `version` ("1.0.1", "1.1.0").
+> - **Nível de API (target SDK):** a Play exige que apps novos e atualizações mirem uma versão recente do Android (consulte a regra vigente em *Play Console → Política → Requisitos de nível de API*). O Expo SDK 52, usado hoje, gera o app para a API 34; se a Play exigir 35 ou mais, atualize o Expo (`npx expo install expo@latest --fix`) ou defina `targetSdkVersion` com o plugin `expo-build-properties`. A Play recusa o envio se o nível estiver abaixo do exigido.
 
 ---
 
@@ -71,49 +44,26 @@ Abra o arquivo `app.json` e adicione a seção `android`:
 O **EAS (Expo Application Services)** é a ferramenta oficial recomendada pela equipe do Expo para compilar e assinar binários nativos.
 
 ### Passo 1: Instale o EAS CLI globalmente
-Abra o terminal e execute:
 ```bash
 npm install -g eas-cli
 ```
 
-### Passo 2: Faça login na sua conta Expo
+### Passo 2: Faça login na conta Expo dona do projeto
 ```bash
 eas login
 ```
+O projeto já está vinculado ao EAS (`extra.eas.projectId` e `owner` no `app.json`) e o `eas.json` já existe na raiz do repositório, com os perfis `development`, `preview` (gera `.apk` para instalar direto no celular) e `production` (gera `.aab` para a loja). **Não rode `eas build:configure`** — ele só é necessário em projetos novos.
 
-### Passo 3: Inicialize a configuração de Build
-Na pasta raiz do projeto (`stitch_doemais_donation_inventory_mobile`), execute:
+### Passo 3: Configure o servidor (Supabase) no EAS
+O arquivo `.env` está no `.gitignore` e **não é enviado para o build na nuvem**. Sem as variáveis abaixo, o app publicado abre no **modo demonstração** (dados só no aparelho, contas de teste).
+
 ```bash
-eas build:configure
+eas env:create --environment production --name EXPO_PUBLIC_SUPABASE_URL --value "https://SEU-PROJETO.supabase.co" --visibility plaintext
+eas env:create --environment production --name EXPO_PUBLIC_SUPABASE_ANON_KEY --value "SUA-ANON-KEY" --visibility plaintext
 ```
-*Selecione a plataforma **Android** (ou All).*  
-Isso criará automaticamente o arquivo `eas.json` com os perfis de compilação.
+(Também dá para cadastrar em *expo.dev → projeto → Environment variables*.) A *anon key* é pública por design; a segurança vem das políticas RLS do banco. Confirme que as migrações de `supabase/migrations/` já foram aplicadas no projeto Supabase de produção.
 
-Exemplo de `eas.json` gerado:
-```json
-{
-  "cli": {
-    "version": ">= 12.0.0"
-  },
-  "build": {
-    "development": {
-      "developmentClient": true,
-      "distribution": "internal"
-    },
-    "preview": {
-      "distribution": "internal"
-    },
-    "production": {
-      "android": {
-        "buildType": "app-bundle"
-      }
-    }
-  },
-  "submit": {
-    "production": {}
-  }
-}
-```
+Se o build não pegar as variáveis, acrescente `"environment": "production"` ao perfil `production` do `eas.json` (recurso das versões recentes do EAS CLI).
 
 ---
 
@@ -123,8 +73,10 @@ A Google Play Store exige o formato **Android App Bundle (`.aab`)** para novas p
 
 ### Execute a compilação:
 ```bash
+npm run validate      # typecheck + testes: não gere build com teste quebrado
 eas build --platform android --profile production
 ```
+Para testar antes no celular, gere um `.apk` com `eas build -p android --profile preview` (também precisa das variáveis do passo 3, no ambiente `preview`).
 
 ### O que o EAS fará:
 1. **Keystore (Chave Criptográfica):** Quando perguntado:
@@ -153,17 +105,23 @@ Na barra lateral, navegue até **Conteúdo do app** e complete os itens obrigat�
 
 1. **Acesso a apps:**
    - Selecione *"Todas as funcionalidades ou algumas estão restritas"*.
-   - Adicione instruções de login para a equipe de revisão do Google:
-     - **E-mail:** `coordenador@esperancaviva.org`
-     - **Senha:** `doemais2026`
+   - Adicione instruções de login para a equipe de revisão do Google.
+   - ⚠️ As contas `coordenador@esperancaviva.org` / `doemais2026` **só existem no modo demonstração**. O build de produção usa o Supabase (passo 3), então crie pelo app uma **conta real de revisão** numa ONG de teste (ex.: `revisao.play@...`, com senha própria) e informe esses dados aqui. Não reaproveite a conta de ninguém da equipe.
 2. **Anúncios:** Selecione *"Não, meu app não contém anúncios"*.
 3. **Classificação de conteúdo:** Responda ao questionário do IARC (classificação livre / aplicativo de utilidade social).
 4. **Público-alvo:** Selecione maiores de 18 anos (voluntários e operadores de ONGs).
-5. **Segurança dos dados (Data Safety):**
-   - Declare que o app coleta e-mail e nome para autenticação e gestão do estoque social.
-   - Declare que os dados são trafegados via conexão criptografada (HTTPS).
+5. **Segurança dos dados (Data Safety)** — declare tudo o que o app guarda no servidor:
+   - **Informações pessoais:** nome e e-mail de quem usa o app (conta e autenticação).
+   - **Dados de terceiros:** nome do beneficiário de cada saída (pessoa, família ou instituição atendida) — finalidade: funcionalidade do app / auditoria do estoque.
+   - **Fotos:** fotos dos itens doados, tiradas pela câmera ou escolhidas na galeria (opcionais).
+   - **Dados da ONG:** CNPJ, razão social, telefone, e-mail e endereço informados no cadastro.
+   - A biometria é verificada **pelo próprio Android** e não é coletada nem enviada.
+   - Os dados trafegam criptografados (HTTPS) e não são compartilhados com terceiros. A consulta de CNPJ envia apenas o número do CNPJ à BrasilAPI.
 6. **Política de Privacidade:**
-   - É obrigatório fornecer uma URL pública contendo os termos de privacidade do app (pode ser uma página no GitHub Pages ou Notion).
+   - É obrigatório fornecer uma URL pública contendo a política de privacidade (pode ser uma página no GitHub Pages ou Notion). Ela deve cobrir os itens acima — inclusive os dados de beneficiários (LGPD) — e explicar como pedir a exclusão.
+7. **Exclusão de conta (obrigatório para apps com cadastro):**
+   - A Play exige que o usuário consiga pedir a exclusão da conta **dentro do app** e também por um **link na web** informado no formulário de Segurança dos dados.
+   - ⚠️ O app ainda **não tem** essa opção: é preciso implementá-la antes de enviar para produção (ex.: botão "Excluir minha conta" no Perfil + página web com instruções/formulário).
 
 ---
 
@@ -182,11 +140,8 @@ Na aba **Presença na loja** -> **Ficha principal da loja**:
    - Imagem JPG ou PNG, resolução de **1024 x 500 px** (máx. 15 MB).
 4. **Capturas de Tela (Screenshots):**
    - Mínimo de 2 capturas de tela para celulares (recomendado: 4 a 6 telas).
-   - Você pode usar as capturas já geradas na pasta local do projeto:
-     - `doemais_login/screen.png` (Tela de Login)
-     - `doemais_estoque_e_invent_rio/screen.png` (Dashboard e Estoque)
-     - `doemais_registrar_entrada/screen.png` (Entrada de Doações)
-     - `doemais_registrar_sa_da/screen.png` (Saídas e Distribuição)
+   - Use **capturas do app de verdade**, tiradas no celular ou no emulador com o build `preview` (a Play pede que as imagens representem o app real). Sugestão: Login, Inventário, Nova entrada, Saída e Ficha do item.
+   - As imagens em `doemais_*/screen.png` são **protótipos do design** (antes da implementação) e diferem do app atual — servem só de referência visual, não como screenshots da loja.
 
 ---
 

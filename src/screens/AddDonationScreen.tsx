@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   View,
   Text,
@@ -53,7 +53,8 @@ export const AddDonationScreen: React.FC<AddDonationScreenProps> = ({
 }) => {
   const [name, setName] = useState(initialValues?.name ?? '');
   const [category, setCategory] = useState<DonationCategory>(initialValues?.category ?? 'Alimentos');
-  const [quantity, setQuantity] = useState('10');
+  // Começa em 1: um valor alto por padrão era confirmado sem querer.
+  const [quantity, setQuantity] = useState('1');
   const [unit, setUnit] = useState<DonationUnit>(initialValues?.unit ?? 'Unidades');
   // A validade não é copiada: doação nova costuma ser de outro lote (outra validade).
   const [expirationDate, setExpirationDate] = useState('');
@@ -65,6 +66,7 @@ export const AddDonationScreen: React.FC<AddDonationScreenProps> = ({
   const [photoError, setPhotoError] = useState<string | null>(null);
   const [errors, setErrors] = useState<DonationFormErrors>({});
   const [submitting, setSubmitting] = useState(false);
+  const submittingRef = useRef(false);
 
   const pickPhoto = async (from: PhotoSource) => {
     if (!onPickPhoto || photoBusy) return;
@@ -97,7 +99,9 @@ export const AddDonationScreen: React.FC<AddDonationScreenProps> = ({
   };
 
   const handleSubmit = async () => {
-    if (submitting) return;
+    // Trava síncrona: o estado `submitting` só muda no próximo render, e dois toques
+    // rápidos passariam juntos registrando a entrada duas vezes.
+    if (submittingRef.current) return;
     const result = validateDonationForm({ name, quantity, expirationDate, isNonPerishable });
     if (!result.isValid) {
       setErrors(result.errors);
@@ -105,6 +109,7 @@ export const AddDonationScreen: React.FC<AddDonationScreenProps> = ({
       return;
     }
 
+    submittingRef.current = true;
     setSubmitting(true);
     try {
       await onAddDonation({
@@ -119,6 +124,7 @@ export const AddDonationScreen: React.FC<AddDonationScreenProps> = ({
         image,
       });
     } finally {
+      submittingRef.current = false;
       setSubmitting(false);
     }
   };

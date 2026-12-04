@@ -35,6 +35,8 @@ export interface InventoryScreenProps {
   /** Puxar para atualizar. */
   onRefresh?: () => void;
   refreshing?: boolean;
+  /** Falha ao ler o estoque salvo no aparelho: mostra o aviso no lugar da lista. */
+  loadError?: string | null;
   /** Sem conexão: exibindo a última cópia salva. */
   offline?: boolean;
 }
@@ -67,6 +69,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   onRefresh,
   refreshing = false,
   offline = false,
+  loadError = null,
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
@@ -122,6 +125,13 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
           ) : undefined
         }
       >
+        {loadError && (
+          <View style={styles.offlineBanner} testID="load-error-banner" accessibilityRole="alert">
+            <MaterialCommunityIcons name="alert-circle-outline" size={18} color={colors.onTertiaryContainer} />
+            <Text style={styles.offlineText}>{loadError} Puxe para tentar de novo.</Text>
+          </View>
+        )}
+
         {offline && (
           <View style={styles.offlineBanner} testID="offline-banner" accessibilityLiveRegion="polite">
             <MaterialCommunityIcons name="cloud-off-outline" size={18} color={colors.onTertiaryContainer} />
@@ -148,9 +158,9 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                 <Text style={styles.bentoLabelNeutral}>Total</Text>
               </View>
               <Text style={styles.bentoNumber} testID="metric-total">
-                {metrics.totalUnits}
+                {metrics.itemsInStock}
               </Text>
-              <Text style={styles.bentoSubtext}>em estoque</Text>
+              <Text style={styles.bentoSubtext}>itens com saldo</Text>
             </View>
 
             <TouchableOpacity

@@ -100,7 +100,8 @@ export function getItemStatus(item: DonationItem, referenceDate: Date = new Date
 }
 
 export interface InventoryMetrics {
-  totalUnits: number;
+  /** Itens (lotes) com saldo. Somar as quantidades misturaria unidades, kg, litros e fardos. */
+  itemsInStock: number;
   lowStockCount: number;
   expiringCount: number;
   expiredCount: number;
@@ -111,15 +112,15 @@ export function computeMetrics(
   referenceDate: Date = new Date()
 ): InventoryMetrics {
   const metrics: InventoryMetrics = {
-    totalUnits: 0,
+    itemsInStock: 0,
     lowStockCount: 0,
     expiringCount: 0,
     expiredCount: 0,
   };
 
   items.forEach((item) => {
-    metrics.totalUnits += item.quantity;
-    if (item.quantity <= 0) return; // sem estoque não entra nos alertas
+    if (item.quantity <= 0) return; // sem estoque não entra na contagem nem nos alertas
+    metrics.itemsInStock++;
     if (item.quantity <= LOW_STOCK_THRESHOLD) metrics.lowStockCount++;
     if (!item.isNonPerishable) {
       const { status } = checkExpirationAlert(item.expirationDate, referenceDate);

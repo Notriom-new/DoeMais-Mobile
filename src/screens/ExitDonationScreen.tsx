@@ -1,5 +1,5 @@
 import React, { useMemo, useRef, useState } from 'react';
-import { View, Text, StyleSheet, ScrollView, TouchableOpacity } from 'react-native';
+import { View, Text, StyleSheet, ScrollView, TouchableOpacity, TextInput } from 'react-native';
 import { ItemImage } from '../components/ItemImage';
 import { colors } from '../theme/colors';
 import { spacing, borderRadius } from '../theme/spacing';
@@ -73,6 +73,9 @@ export const ExitDonationScreen: React.FC<ExitDonationScreenProps> = ({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [beneficiaryError, setBeneficiaryError] = useState<string | undefined>();
   const [submitting, setSubmitting] = useState(false);
+  const submittingRef = useRef(false);
+  /** Texto sendo digitado no campo de quantidade (null = mostrar o valor atual). */
+  const [qtyDraft, setQtyDraft] = useState<string | null>(null);
   const { confirm } = useFeedback();
 
   // Se o item selecionado deixou de existir/zerou, cai para o primeiro disponível.
@@ -84,11 +87,32 @@ export const ExitDonationScreen: React.FC<ExitDonationScreenProps> = ({
 
   const changeQuantity = (value: number) => {
     setQuantity(Math.max(1, Math.min(value, Math.max(maxStock, 1))));
+    setQtyDraft(null);
     setErrorMsg(null);
   };
 
+  /** Quantidade digitada: limitada ao saldo; vazio fica em rascunho até digitar de novo. */
+  const typeQuantity = (text: string) => {
+    const digits = text.replace(/\D/g, '');
+    setErrorMsg(null);
+    if (!digits) {
+      setQtyDraft('');
+      return;
+    }
+    const value = Math.max(1, Math.min(Number(digits), Math.max(maxStock, 1)));
+    setQuantity(value);
+    setQtyDraft(String(value));
+  };
+
   const handleSubmit = async () => {
-    if (submitting) return;
+    // Trava síncrona (o estado `submitting` só muda no próximo render): evita registrar
+    // a saída duas vezes ou abrir duas confirmações com toques rápidos.
+    if (submittingRef.current) return;
+    if (qtyDraft === '') {
+      setErrorMsg('Informe a quantidade para baixa.');
+      haptics.warning();
+      return;
+    }
     if (!selectedItem) {
       setErrorMsg('Nenhum item com saldo disponível para saída.');
       return;
@@ -108,32 +132,33 @@ export const ExitDonationScreen: React.FC<ExitDonationScreenProps> = ({
       return;
     }
 
-    // Confirmação para ações difíceis de reverter fisicamente.
-    const qtyLabel = `${quantity} ${selectedItem.unit.toLowerCase()}`;
-    const confirmation = needsExitConfirmation(reason, quantity, selectedItem.quantity);
-    if (confirmation === 'discard') {
-      const ok = await confirm({
-        title: 'Confirmar descarte?',
-        message: `${qtyLabel} de "${selectedItem.name}" serão baixados como perda/avaria.`,
-        confirmLabel: 'Descartar',
-        destructive: true,
-      });
-      if (!ok) return;
-    } else if (confirmation === 'large') {
-      const zeroes = quantity === selectedItem.quantity;
-      const ok = await confirm({
-        title: zeroes ? 'Zerar o estoque deste item?' : 'Confirmar saída grande?',
-        message: zeroes
-          ? `Todo o saldo de "${selectedItem.name}" (${qtyLabel}) será distribuído.`
-          : `Você está dando baixa em ${qtyLabel} de "${selectedItem.name}" ` +
-            `(${Math.round((quantity / selectedItem.quantity) * 100)}% do estoque).`,
-        confirmLabel: 'Confirmar saída',
-      });
-      if (!ok) return;
-    }
-
-    setSubmitting(true);
+    submittingRef.current = true;
     try {
+      // Confirmação para ações difíceis de reverter fisicamente.
+      const qtyLabel = `${quantity} ${selectedItem.unit.toLowerCase()}`;
+      const confirmation = needsExitConfirmation(reason, quantity, selectedItem.quantity);
+      if (confirmation === 'discard') {
+        const ok = await confirm({
+          title: 'Confirmar descarte?',
+          message: `${qtyLabel} de "${selectedItem.name}" serão baixados como perda/avaria.`,
+          confirmLabel: 'Descartar',
+          destructive: true,
+        });
+        if (!ok) return;
+      } else if (confirmation === 'large') {
+        const zeroes = quantity === selectedItem.quantity;
+        const ok = await confirm({
+          title: zeroes ? 'Zerar o estoque deste item?' : 'Confirmar saída grande?',
+          message: zeroes
+            ? `Todo o saldo de "${selectedItem.name}" (${qtyLabel}) será distribuído.`
+            : `Você está dando baixa em ${qtyLabel} de "${selectedItem.name}" ` +
+              `(${Math.round((quantity / selectedItem.quantity) * 100)}% do estoque).`,
+          confirmLabel: 'Confirmar saída',
+        });
+        if (!ok) return;
+      }
+
+      setSubmitting(true);
       await onConfirmExit({
         itemId: selectedItem.id,
         quantity,
@@ -141,6 +166,7 @@ export const ExitDonationScreen: React.FC<ExitDonationScreenProps> = ({
         beneficiary: beneficiary.trim() || undefined,
       });
     } finally {
+      submittingRef.current = false;
       setSubmitting(false);
     }
   };
@@ -225,6 +251,7 @@ export const ExitDonationScreen: React.FC<ExitDonationScreenProps> = ({
                     onPress={() => {
                       setSelectedItemId(it.id);
                       setQuantity(1);
+                      setQtyDraft(null);
                       setErrorMsg(null);
                     }}
                     onLayout={
@@ -291,9 +318,17 @@ export const ExitDonationScreen: React.FC<ExitDonationScreenProps> = ({
 
             <View style={styles.stepperValueCol}>
               <View style={styles.stepperValueRow}>
-                <Text style={styles.stepperNumber} testID="exit-qty-value">
-                  {quantity}
-                </Text>
+                <TextInput
+                  value={qtyDraft ?? String(quantity)}
+                  onChangeText={typeQuantity}
+                  onBlur={() => setQtyDraft(null)}
+                  keyboardType="number-pad"
+                  selectTextOnFocus
+                  maxLength={6}
+                  style={styles.stepperNumber}
+                  testID="exit-qty-value"
+                  accessibilityLabel="Quantidade para baixa"
+                />
                 <Text style={styles.stepperUnit}>{unitLabel}</Text>
               </View>
               <Text style={styles.percentageText}>{percentage}% do estoque atual</Text>
@@ -667,6 +702,12 @@ const styles = StyleSheet.create({
     fontSize: 24,
     fontWeight: '700',
     color: colors.onSurface,
+    minWidth: 56,
+    minHeight: 44,
+    paddingVertical: 0,
+    textAlign: 'center',
+    borderBottomWidth: 2,
+    borderBottomColor: colors.outlineVariant,
   },
   stepperUnit: {
     fontSize: 12,
