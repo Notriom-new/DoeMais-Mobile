@@ -1,19 +1,20 @@
 import React, { useState, useMemo } from 'react';
-import {
-  View,
-  Text,
-  StyleSheet,
-  ScrollView,
-  SafeAreaView,
-  TouchableOpacity,
-  TextInput,
-} from 'react-native';
+import { View, Text, StyleSheet, ScrollView, TouchableOpacity, TextInput } from 'react-native';
 import { colors } from '../theme/colors';
 import { spacing, borderRadius } from '../theme/spacing';
 import { Card } from '../components/Card';
-import { Badge } from '../components/Badge';
-import { DonationItem } from '../types/inventory';
-import { checkExpirationAlert } from '../domain/inventory';
+import { Badge, BadgeVariant } from '../components/Badge';
+import { Button } from '../components/Button';
+import { DonationCategory, DonationItem, StockStatus } from '../types/inventory';
+import {
+  computeMetrics,
+  getItemStatus,
+  normalizeText,
+  sortItems,
+  SortMode,
+  SORT_LABELS,
+} from '../domain/inventory';
+import { formatDateBR } from '../domain/date';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 
 export interface InventoryScreenProps {
@@ -23,6 +24,33 @@ export interface InventoryScreenProps {
   onSelectItem?: (item: DonationItem) => void;
 }
 
+type IconName = React.ComponentProps<typeof MaterialCommunityIcons>['name'];
+
+const CATEGORY_CHIPS: { key: string; value: DonationCategory | null; label: string; icon: IconName }[] = [
+  { key: 'all', value: null, label: 'Todos', icon: 'view-grid-outline' },
+  { key: 'alimentos', value: 'Alimentos', label: 'Alimentos', icon: 'food-apple-outline' },
+  { key: 'higiene', value: 'Higiene', label: 'Higiene', icon: 'bottle-tonic-outline' },
+  { key: 'vestuario', value: 'Vestuário', label: 'Vestuário', icon: 'tshirt-crew-outline' },
+  { key: 'medicamentos', value: 'Medicamentos', label: 'Saúde', icon: 'medical-bag' },
+];
+
+const CATEGORY_ICONS: Record<DonationCategory, IconName> = {
+  Alimentos: 'food-apple',
+  Higiene: 'hand-wash',
+  Vestuário: 'tshirt-crew',
+  Medicamentos: 'medical-bag',
+};
+
+const STATUS_BADGES: Record<StockStatus, { label: string; variant: BadgeVariant }> = {
+  NORMAL: { label: 'Normal', variant: 'normal' },
+  LOW: { label: 'Estoque Baixo', variant: 'low' },
+  EXPIRING: { label: 'Vencendo', variant: 'expiring' },
+  EXPIRED: { label: 'Vencido', variant: 'expired' },
+  OUT_OF_STOCK: { label: 'Sem estoque', variant: 'neutral' },
+};
+
+const SORT_CYCLE: SortMode[] = ['expiration', 'name', 'quantity'];
+
 export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   items,
   onNavigateEntry,
@@ -31,123 +59,107 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
+  const [sortMode, setSortMode] = useState<SortMode>('expiration');
 
-  // Cálculos de métricas em tempo real para o Bento Dashboard
-  const metrics = useMemo(() => {
-    let totalUnits = 0;
-    let lowStockCount = 0;
-    let expiringCount = 0;
+  const metrics = useMemo(() => computeMetrics(items), [items]);
 
-    items.forEach((item) => {
-      totalUnits += item.quantity;
-      if (item.quantity <= 10) {
-        lowStockCount++;
-      }
-      if (item.expirationDate && !item.isNonPerishable) {
-        const alert = checkExpirationAlert(item.expirationDate);
-        if (alert.hasAlert) {
-          expiringCount++;
-        }
-      }
-    });
-
-    return { totalUnits, lowStockCount, expiringCount };
-  }, [items]);
-
-  // Filtros combinados de Categoria e Busca Textual
   const filteredItems = useMemo(() => {
-    return items.filter((item) => {
-      const matchesCategory =
-        selectedCategory === 'all' ||
-        item.category.toLowerCase() === selectedCategory.toLowerCase();
+    const category = CATEGORY_CHIPS.find((c) => c.key === selectedCategory)?.value ?? null;
+    const query = normalizeText(searchQuery);
 
+    const filtered = items.filter((item) => {
+      const matchesCategory = category === null || item.category === category;
       const matchesSearch =
-        item.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        (item.location && item.location.toLowerCase().includes(searchQuery.toLowerCase()));
-
+        !query ||
+        normalizeText(item.name).includes(query) ||
+        normalizeText(item.location ?? '').includes(query) ||
+        normalizeText(item.source ?? '').includes(query);
       return matchesCategory && matchesSearch;
     });
-  }, [items, selectedCategory, searchQuery]);
 
-  const categoryChips = [
-    { key: 'all', label: 'Todos', icon: 'view-grid-outline' },
-    { key: 'alimentos', label: 'Alimentos', icon: 'food-apple-outline' },
-    { key: 'higiene', label: 'Higiene', icon: 'bottle-tonic-outline' },
-    { key: 'vestuario', label: 'Vestuário', icon: 'tshirt-crew-outline' },
-    { key: 'medicamentos', label: 'Saúde', icon: 'medical-bag' },
-  ];
+    return sortItems(filtered, sortMode);
+  }, [items, selectedCategory, searchQuery, sortMode]);
+
+  const cycleSort = () => {
+    const next = SORT_CYCLE[(SORT_CYCLE.indexOf(sortMode) + 1) % SORT_CYCLE.length];
+    setSortMode(next);
+  };
 
   return (
-    <SafeAreaView style={styles.safeArea}>
+    <View style={styles.safeArea}>
       <ScrollView
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
+        keyboardShouldPersistTaps="handled"
       >
         {/* Bento Overview Metrics Banner */}
         <Card style={styles.metricsCard}>
           <View style={styles.metricsHeader}>
             <View style={styles.metricsTitleRow}>
-              <MaterialCommunityIcons
-                name="warehouse"
-                size={20}
-                color={colors.primary}
-              />
+              <MaterialCommunityIcons name="warehouse" size={20} color={colors.primary} />
               <Text style={styles.metricsTitle}>Inventário Central</Text>
             </View>
             <Badge label="Ao vivo" variant="live" />
           </View>
 
-          {/* Quick Stats Bento */}
           <View style={styles.bentoGrid}>
-            {/* Total */}
             <View style={[styles.bentoBox, styles.bentoBoxNeutral]}>
               <View style={styles.bentoLabelRow}>
-                <MaterialCommunityIcons
-                  name="package-variant"
-                  size={14}
-                  color={colors.secondary}
-                />
+                <MaterialCommunityIcons name="package-variant" size={14} color={colors.secondary} />
                 <Text style={styles.bentoLabelNeutral}>Total</Text>
               </View>
-              <Text style={styles.bentoNumber}>{metrics.totalUnits}</Text>
-              <Text style={styles.bentoSubtext}>unidades</Text>
+              <Text style={styles.bentoNumber} testID="metric-total">
+                {metrics.totalUnits}
+              </Text>
+              <Text style={styles.bentoSubtext}>em estoque</Text>
             </View>
 
-            {/* Low Stock */}
             <View style={[styles.bentoBox, styles.bentoBoxAmber]}>
               <View style={styles.bentoLabelRow}>
-                <MaterialCommunityIcons
-                  name="alert-outline"
-                  size={14}
-                  color={colors.tertiary}
-                />
+                <MaterialCommunityIcons name="alert-outline" size={14} color={colors.tertiary} />
                 <Text style={styles.bentoLabelAmber}>Baixo</Text>
               </View>
-              <Text style={[styles.bentoNumber, styles.bentoNumberAmber]}>
+              <Text style={[styles.bentoNumber, styles.bentoNumberAmber]} testID="metric-low">
                 {metrics.lowStockCount}
               </Text>
               <Text style={styles.bentoSubtextAmber}>itens críticos</Text>
             </View>
 
-            {/* Expiring */}
             <View style={[styles.bentoBox, styles.bentoBoxRed]}>
               <View style={styles.bentoLabelRow}>
-                <MaterialCommunityIcons
-                  name="calendar-alert"
-                  size={14}
-                  color={colors.error}
-                />
+                <MaterialCommunityIcons name="calendar-alert" size={14} color={colors.error} />
                 <Text style={styles.bentoLabelRed}>Vencendo</Text>
               </View>
-              <Text style={[styles.bentoNumber, styles.bentoNumberRed]}>
+              <Text style={[styles.bentoNumber, styles.bentoNumberRed]} testID="metric-expiring">
                 {metrics.expiringCount}
               </Text>
-              <Text style={styles.bentoSubtextRed}>em 7 dias</Text>
+              <Text style={styles.bentoSubtextRed}>
+                {metrics.expiredCount > 0
+                  ? `+${metrics.expiredCount} vencido${metrics.expiredCount > 1 ? 's' : ''}`
+                  : 'em 7 dias'}
+              </Text>
             </View>
           </View>
+
+          {(onNavigateEntry || onNavigateExit) && (
+            <View style={styles.quickActionsRow}>
+              {onNavigateEntry && (
+                <TouchableOpacity style={styles.quickAction} onPress={onNavigateEntry}>
+                  <MaterialCommunityIcons name="plus-circle" size={18} color={colors.primary} />
+                  <Text style={styles.quickActionText}>Nova entrada</Text>
+                </TouchableOpacity>
+              )}
+              {onNavigateExit && (
+                <TouchableOpacity style={styles.quickAction} onPress={onNavigateExit}>
+                  <MaterialCommunityIcons name="minus-circle" size={18} color={colors.tertiary} />
+                  <Text style={styles.quickActionText}>Registrar saída</Text>
+                </TouchableOpacity>
+              )}
+            </View>
+          )}
         </Card>
 
-        {/* Search & Filter Bar */}
+        {/* Search Bar */}
         <View style={styles.searchBarRow}>
           <View style={styles.searchInputWrapper}>
             <MaterialCommunityIcons
@@ -158,23 +170,23 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
             />
             <TextInput
               style={styles.searchInput}
-              placeholder="Buscar item ou código de barras..."
+              placeholder="Buscar por nome, local ou origem..."
               placeholderTextColor={colors.outline}
               value={searchQuery}
               onChangeText={setSearchQuery}
+              returnKeyType="search"
+              accessibilityLabel="Buscar itens"
             />
-            <TouchableOpacity style={styles.barcodeBtn}>
-              <MaterialCommunityIcons
-                name="barcode-scan"
-                size={20}
-                color={colors.outline}
-              />
-            </TouchableOpacity>
+            {searchQuery.length > 0 && (
+              <TouchableOpacity
+                style={styles.barcodeBtn}
+                onPress={() => setSearchQuery('')}
+                accessibilityLabel="Limpar busca"
+              >
+                <MaterialCommunityIcons name="close-circle" size={18} color={colors.outline} />
+              </TouchableOpacity>
+            )}
           </View>
-
-          <TouchableOpacity style={styles.tuneBtn}>
-            <MaterialCommunityIcons name="tune" size={22} color={colors.onSurface} />
-          </TouchableOpacity>
         </View>
 
         {/* Category Horizontal Filter Chips */}
@@ -184,7 +196,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
           style={styles.chipsScroll}
           contentContainerStyle={styles.chipsContent}
         >
-          {categoryChips.map((chip) => {
+          {CATEGORY_CHIPS.map((chip) => {
             const isSelected = selectedCategory === chip.key;
             return (
               <TouchableOpacity
@@ -192,22 +204,16 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                 testID={`chip-${chip.key}`}
                 activeOpacity={0.7}
                 onPress={() => setSelectedCategory(chip.key)}
-                style={[
-                  styles.chipButton,
-                  isSelected && styles.chipButtonSelected,
-                ]}
+                accessibilityRole="button"
+                accessibilityState={{ selected: isSelected }}
+                style={[styles.chipButton, isSelected && styles.chipButtonSelected]}
               >
                 <MaterialCommunityIcons
-                  name={chip.icon as any}
+                  name={chip.icon}
                   size={16}
                   color={isSelected ? colors.onPrimary : colors.onSurfaceVariant}
                 />
-                <Text
-                  style={[
-                    styles.chipLabel,
-                    isSelected && styles.chipLabelSelected,
-                  ]}
-                >
+                <Text style={[styles.chipLabel, isSelected && styles.chipLabelSelected]}>
                   {chip.label}
                 </Text>
               </TouchableOpacity>
@@ -223,118 +229,96 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
               <Text style={styles.countText}>{filteredItems.length} exibidos</Text>
             </View>
           </View>
-          <TouchableOpacity style={styles.sortBtn}>
-            <Text style={styles.sortBtnText}>Ordenar</Text>
-            <MaterialCommunityIcons
-              name="swap-vertical"
-              size={16}
-              color={colors.primaryContainer}
-            />
+          <TouchableOpacity
+            style={styles.sortBtn}
+            onPress={cycleSort}
+            testID="sort-button"
+            accessibilityLabel={`Ordenar por ${SORT_LABELS[sortMode]}. Toque para alterar.`}
+          >
+            <Text style={styles.sortBtnText}>{SORT_LABELS[sortMode]}</Text>
+            <MaterialCommunityIcons name="swap-vertical" size={16} color={colors.primary} />
           </TouchableOpacity>
         </View>
 
         {/* Inventory Cards List */}
         <View style={styles.cardsList}>
           {filteredItems.map((item) => {
-            // Avaliação de status com a regra de negócio do domínio
-            const expiryAlert = checkExpirationAlert(item.expirationDate);
-            const isLowStock = item.quantity <= 10;
-
-            let badgeLabel = 'Normal';
-            let badgeVariant: 'normal' | 'low' | 'expiring' | 'neutral' = 'normal';
-
-            if (expiryAlert.hasAlert) {
-              badgeLabel = expiryAlert.status === 'EXPIRED' ? 'Vencido' : 'Vencendo';
-              badgeVariant = 'expiring';
-            } else if (isLowStock) {
-              badgeLabel = 'Estoque Baixo';
-              badgeVariant = 'low';
-            }
+            const badge = STATUS_BADGES[getItemStatus(item)];
+            const CardWrapper = onSelectItem ? TouchableOpacity : View;
 
             return (
-              <Card key={item.id} style={styles.itemCard}>
-                {/* Top Section */}
-                <View style={styles.itemCardTop}>
-                  <View style={styles.itemCardIconCircle}>
-                    <MaterialCommunityIcons
-                      name={
-                        item.category === 'Alimentos'
-                          ? 'food-apple'
-                          : item.category === 'Higiene'
-                          ? 'sanitizer'
-                          : item.category === 'Vestuário'
-                          ? 'tshirt-crew'
-                          : 'medical-bag'
-                      }
-                      size={24}
-                      color={colors.primary}
-                    />
-                  </View>
-
-                  <View style={styles.itemCardInfo}>
-                    <Text style={styles.itemCardTitle} numberOfLines={1}>
-                      {item.name}
-                    </Text>
-                    <Text style={styles.itemCardSubtitle}>
-                      {item.category} • {item.location || 'Depósito Geral'}
-                    </Text>
-                  </View>
-
-                  <Badge label={badgeLabel} variant={badgeVariant} />
-                </View>
-
-                {/* Bottom Section */}
-                <View style={styles.itemCardBottom}>
-                  <View style={styles.stockCol}>
-                    <Text style={styles.stockLabel}>Estoque Disponível</Text>
-                    <View style={styles.stockValueRow}>
-                      <Text style={styles.stockNumber}>{item.quantity}</Text>
-                      <Text style={styles.stockUnit}>{item.unit || 'un'}</Text>
+              <CardWrapper
+                key={item.id}
+                testID={`item-card-${item.id}`}
+                {...(onSelectItem ? { onPress: () => onSelectItem(item), activeOpacity: 0.8 } : {})}
+              >
+                <Card style={styles.itemCard}>
+                  <View style={styles.itemCardTop}>
+                    <View style={styles.itemCardIconCircle}>
+                      <MaterialCommunityIcons
+                        name={CATEGORY_ICONS[item.category] ?? 'package-variant'}
+                        size={24}
+                        color={colors.primary}
+                      />
                     </View>
+
+                    <View style={styles.itemCardInfo}>
+                      <Text style={styles.itemCardTitle} numberOfLines={2}>
+                        {item.name}
+                      </Text>
+                      <Text style={styles.itemCardSubtitle}>
+                        {item.category} • {item.location || 'Depósito Geral'}
+                      </Text>
+                    </View>
+
+                    <Badge label={badge.label} variant={badge.variant} />
                   </View>
 
-                  <View style={styles.rightCardActions}>
+                  <View style={styles.itemCardBottom}>
+                    <View>
+                      <Text style={styles.stockLabel}>Estoque Disponível</Text>
+                      <View style={styles.stockValueRow}>
+                        <Text style={styles.stockNumber}>{item.quantity}</Text>
+                        <Text style={styles.stockUnit}>{item.unit || 'un'}</Text>
+                      </View>
+                    </View>
+
                     <View style={styles.expiryInfoCol}>
                       <Text style={styles.expiryLabel}>Validade</Text>
                       <Text style={styles.expiryDateText}>
                         {item.isNonPerishable
                           ? 'Sem validade'
-                          : item.expirationDate || 'Não informada'}
+                          : item.expirationDate
+                          ? formatDateBR(item.expirationDate)
+                          : 'Não informada'}
                       </Text>
                     </View>
-
-                    <TouchableOpacity
-                      onPress={() => onSelectItem && onSelectItem(item)}
-                      style={styles.chevronBtn}
-                    >
-                      <MaterialCommunityIcons
-                        name="chevron-right"
-                        size={20}
-                        color={colors.onSurfaceVariant}
-                      />
-                    </TouchableOpacity>
                   </View>
-                </View>
-              </Card>
+                </Card>
+              </CardWrapper>
             );
           })}
 
           {filteredItems.length === 0 && (
             <View style={styles.emptyState}>
-              <MaterialCommunityIcons
-                name="package-variant-closed-remove"
-                size={48}
-                color={colors.outline}
-              />
+              <MaterialCommunityIcons name="package-variant" size={48} color={colors.outline} />
               <Text style={styles.emptyStateTitle}>Nenhum item encontrado</Text>
               <Text style={styles.emptyStateDesc}>
                 Tente alterar os filtros ou cadastrar uma nova entrada de doação.
               </Text>
+              {onNavigateEntry && (
+                <Button
+                  title="Registrar entrada"
+                  variant="secondary"
+                  onPress={onNavigateEntry}
+                  style={styles.emptyStateBtn}
+                />
+              )}
             </View>
           )}
         </View>
       </ScrollView>
-    </SafeAreaView>
+    </View>
   );
 };
 
@@ -457,16 +441,6 @@ const styles = StyleSheet.create({
   barcodeBtn: {
     padding: 4,
   },
-  tuneBtn: {
-    width: 48,
-    height: 48,
-    backgroundColor: colors.surfaceContainerLowest,
-    borderRadius: borderRadius.md,
-    alignItems: 'center',
-    justifyContent: 'center',
-    borderWidth: 1,
-    borderColor: colors.surfaceContainerHigh,
-  },
   chipsScroll: {
     marginBottom: spacing.md,
   },
@@ -530,7 +504,7 @@ const styles = StyleSheet.create({
   sortBtnText: {
     fontSize: 12,
     fontWeight: '600',
-    color: colors.primaryContainer,
+    color: colors.primary,
     marginRight: 2,
   },
   cardsList: {
@@ -578,7 +552,6 @@ const styles = StyleSheet.create({
     borderBottomLeftRadius: borderRadius.lg,
     borderBottomRightRadius: borderRadius.lg,
   },
-  stockCol: {},
   stockLabel: {
     fontSize: 10,
     color: colors.onSurfaceVariant,
@@ -597,10 +570,6 @@ const styles = StyleSheet.create({
     color: colors.onSurfaceVariant,
     marginLeft: 4,
   },
-  rightCardActions: {
-    flexDirection: 'row',
-    alignItems: 'center',
-  },
   expiryInfoCol: {
     alignItems: 'flex-end',
     marginRight: 8,
@@ -614,14 +583,6 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     color: colors.onSurface,
   },
-  chevronBtn: {
-    width: 32,
-    height: 32,
-    borderRadius: 16,
-    backgroundColor: colors.surfaceContainerHighest,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
   emptyState: {
     alignItems: 'center',
     paddingVertical: spacing.xl,
@@ -631,6 +592,30 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     color: colors.onSurface,
     marginTop: 8,
+  },
+  emptyStateBtn: {
+    marginTop: spacing.md,
+    paddingHorizontal: spacing.lg,
+  },
+  quickActionsRow: {
+    flexDirection: 'row',
+    gap: 8,
+    marginTop: spacing.sm,
+  },
+  quickAction: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    minHeight: 44,
+    borderRadius: borderRadius.default,
+    backgroundColor: colors.surfaceContainerLow,
+  },
+  quickActionText: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: colors.onSurface,
+    marginLeft: 6,
   },
   emptyStateDesc: {
     fontSize: 12,

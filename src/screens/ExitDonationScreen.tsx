@@ -1,68 +1,90 @@
-import React, { useState } from 'react';
-import {
-  View,
-  Text,
-  StyleSheet,
-  ScrollView,
-  SafeAreaView,
-  TouchableOpacity,
-  Alert,
-} from 'react-native';
+import React, { useMemo, useState } from 'react';
+import { View, Text, StyleSheet, ScrollView, TouchableOpacity } from 'react-native';
 import { colors } from '../theme/colors';
 import { spacing, borderRadius } from '../theme/spacing';
 import { Button } from '../components/Button';
 import { Input } from '../components/Input';
 import { Card } from '../components/Card';
-import { DonationItem, StockMovement } from '../types/inventory';
-import { calculateBalance } from '../domain/inventory';
+import { DonationItem, ExitReason, NewExitInput } from '../types/inventory';
+import { calculateBalance, sortItems } from '../domain/inventory';
+import { formatDateBR } from '../domain/date';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 
 export interface ExitDonationScreenProps {
   items: DonationItem[];
-  onConfirmExit: (movement: Omit<StockMovement, 'id' | 'timestamp'>) => void;
+  onConfirmExit: (movement: NewExitInput) => void;
   onCancel?: () => void;
 }
+
+type IconName = React.ComponentProps<typeof MaterialCommunityIcons>['name'];
+
+const REASONS: { id: ExitReason; title: string; desc: string; icon: IconName }[] = [
+  {
+    id: 'direta',
+    title: 'Distribuição Direta para Família',
+    desc: 'Entrega pontual por demanda social',
+    icon: 'account-group',
+  },
+  {
+    id: 'cesta',
+    title: 'Cesta Básica Emergencial',
+    desc: 'Composição de kit humanitário',
+    icon: 'shopping',
+  },
+  {
+    id: 'repasse',
+    title: 'Repasse para Outra Instituição',
+    desc: 'Parcerias e abrigos conveniados',
+    icon: 'domain',
+  },
+  {
+    id: 'descarte',
+    title: 'Descarte / Item Danificado',
+    desc: 'Avaria ou perda no armazenamento',
+    icon: 'delete-sweep',
+  },
+];
 
 export const ExitDonationScreen: React.FC<ExitDonationScreenProps> = ({
   items,
   onConfirmExit,
   onCancel,
 }) => {
-  const [selectedItemId, setSelectedItemId] = useState<string>(
-    items.length > 0 ? items[0].id : ''
+  // Apenas itens com saldo, em ordem FIFO (vence primeiro, sai primeiro).
+  const availableItems = useMemo(
+    () => sortItems(items.filter((i) => i.quantity > 0), 'expiration'),
+    [items]
+  );
+
+  const [selectedItemId, setSelectedItemId] = useState<string | undefined>(
+    availableItems[0]?.id
   );
   const [quantity, setQuantity] = useState<number>(1);
-  const [reason, setReason] = useState<StockMovement['reason']>('direta');
-  const [beneficiary, setBeneficiary] = useState('Família Silva - Cadastro #402');
-  const [notes, setNotes] = useState('');
+  const [reason, setReason] = useState<ExitReason>('direta');
+  const [beneficiary, setBeneficiary] = useState('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [beneficiaryError, setBeneficiaryError] = useState<string | undefined>();
 
-  const selectedItem = items.find((i) => i.id === selectedItemId) || items[0];
+  // Se o item selecionado deixou de existir/zerou, cai para o primeiro disponível.
+  const selectedItem =
+    availableItems.find((i) => i.id === selectedItemId) ?? availableItems[0];
   const maxStock = selectedItem ? selectedItem.quantity : 0;
+  const unitLabel = selectedItem?.unit ?? 'un';
+  const beneficiaryRequired = reason !== 'descarte';
 
-  const handleMinus = () => {
-    if (quantity > 1) {
-      setQuantity(quantity - 1);
-      setErrorMsg(null);
-    }
-  };
-
-  const handlePlus = () => {
-    if (quantity < maxStock) {
-      setQuantity(quantity + 1);
-      setErrorMsg(null);
-    }
-  };
-
-  const handleSetPreset = (val: number) => {
-    const clamped = Math.min(val, maxStock);
-    setQuantity(clamped > 0 ? clamped : 1);
+  const changeQuantity = (value: number) => {
+    setQuantity(Math.max(1, Math.min(value, Math.max(maxStock, 1))));
     setErrorMsg(null);
   };
 
   const handleSubmit = () => {
     if (!selectedItem) {
-      setErrorMsg('Nenhum item selecionado para saída.');
+      setErrorMsg('Nenhum item com saldo disponível para saída.');
+      return;
+    }
+
+    if (beneficiaryRequired && !beneficiary.trim()) {
+      setBeneficiaryError('Informe quem recebeu a doação (nome, família ou instituição).');
       return;
     }
 
@@ -75,19 +97,19 @@ export const ExitDonationScreen: React.FC<ExitDonationScreenProps> = ({
         itemName: selectedItem.name,
         type: 'EXIT',
         quantity,
+        unit: selectedItem.unit,
         reason,
-        beneficiary,
-        volunteer: 'Voluntário DoeMais',
+        beneficiary: beneficiary.trim() || undefined,
       });
-    } catch (err: any) {
-      setErrorMsg(err.message || 'Erro ao processar a saída.');
+    } catch (err) {
+      setErrorMsg((err as Error).message || 'Erro ao processar a saída.');
     }
   };
 
   const percentage = maxStock > 0 ? Math.round((quantity / maxStock) * 100) : 0;
 
   return (
-    <SafeAreaView style={styles.safeArea}>
+    <View style={styles.safeArea}>
       <ScrollView
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
@@ -96,11 +118,7 @@ export const ExitDonationScreen: React.FC<ExitDonationScreenProps> = ({
         {/* Contextual Header */}
         <View style={styles.headerTitleBox}>
           <View style={styles.headerTagRow}>
-            <MaterialCommunityIcons
-              name="truck-delivery"
-              size={18}
-              color={colors.tertiaryContainer}
-            />
+            <MaterialCommunityIcons name="truck-delivery" size={18} color={colors.tertiary} />
             <Text style={styles.headerTagText}>LOGÍSTICA DE DISTRIBUIÇÃO</Text>
           </View>
           <Text style={styles.headerTitle}>Registrar Saída / Distribuição</Text>
@@ -112,16 +130,12 @@ export const ExitDonationScreen: React.FC<ExitDonationScreenProps> = ({
         {/* Social Impact Banner */}
         <View style={styles.impactCard}>
           <View style={styles.impactIconBox}>
-            <MaterialCommunityIcons
-              name="shield-check"
-              size={22}
-              color={colors.primary}
-            />
+            <MaterialCommunityIcons name="shield-check" size={22} color={colors.primary} />
           </View>
           <View style={styles.impactTextBox}>
             <Text style={styles.impactTitle}>Impacto & Transparência</Text>
             <Text style={styles.impactDesc}>
-              As baixas alimentam em tempo real o relatório público comunitário da ONG.
+              Cada baixa fica registrada no histórico com responsável, motivo e destinatário.
             </Text>
           </View>
         </View>
@@ -130,21 +144,9 @@ export const ExitDonationScreen: React.FC<ExitDonationScreenProps> = ({
         <Card style={styles.sectionCard}>
           <View style={styles.cardHeaderRow}>
             <Text style={styles.cardLabel}>Selecionar Item do Estoque</Text>
-            <TouchableOpacity
-              activeOpacity={0.7}
-              style={styles.scanChip}
-              onPress={() => Alert.alert('Escanear', 'Aponte a câmera para o código do item.')}
-            >
-              <MaterialCommunityIcons
-                name="barcode-scan"
-                size={14}
-                color={colors.primary}
-              />
-              <Text style={styles.scanChipText}>Escanear</Text>
-            </TouchableOpacity>
+            <Text style={styles.maxNotice}>Ordem: vence primeiro</Text>
           </View>
 
-          {/* Current Selected Item Preview */}
           {selectedItem ? (
             <View style={styles.itemPreviewBox}>
               <View style={styles.itemPreviewIcon}>
@@ -160,40 +162,40 @@ export const ExitDonationScreen: React.FC<ExitDonationScreenProps> = ({
                 </Text>
                 <Text style={styles.itemPreviewSubtitle}>
                   {selectedItem.category} • {selectedItem.location || 'Galpão Principal'}
+                  {selectedItem.expirationDate && !selectedItem.isNonPerishable
+                    ? ` • Val. ${formatDateBR(selectedItem.expirationDate)}`
+                    : ''}
                 </Text>
               </View>
             </View>
           ) : (
-            <Text style={styles.emptyItemsText}>Nenhum item cadastrado no estoque.</Text>
+            <Text style={styles.emptyItemsText}>Nenhum item com saldo disponível no estoque.</Text>
           )}
 
-          {/* Item Selector Dropdown / Scroll */}
-          {items.length > 1 && (
+          {availableItems.length > 1 && (
             <ScrollView
               horizontal
               showsHorizontalScrollIndicator={false}
               style={styles.itemListScroll}
+              keyboardShouldPersistTaps="handled"
             >
-              {items.map((it) => {
-                const isSelected = it.id === selectedItemId;
+              {availableItems.map((it) => {
+                const isSelected = it.id === selectedItem?.id;
                 return (
                   <TouchableOpacity
                     key={it.id}
+                    testID={`exit-item-${it.id}`}
                     onPress={() => {
                       setSelectedItemId(it.id);
                       setQuantity(1);
                       setErrorMsg(null);
                     }}
-                    style={[
-                      styles.itemChip,
-                      isSelected && styles.itemChipSelected,
-                    ]}
+                    accessibilityRole="radio"
+                    accessibilityState={{ selected: isSelected }}
+                    style={[styles.itemChip, isSelected && styles.itemChipSelected]}
                   >
                     <Text
-                      style={[
-                        styles.itemChipText,
-                        isSelected && styles.itemChipTextSelected,
-                      ]}
+                      style={[styles.itemChipText, isSelected && styles.itemChipTextSelected]}
                       numberOfLines={1}
                     >
                       {it.name}
@@ -204,7 +206,6 @@ export const ExitDonationScreen: React.FC<ExitDonationScreenProps> = ({
             </ScrollView>
           )}
 
-          {/* Stock Balance Indicator */}
           <View style={styles.balanceBadgeRow}>
             <View style={styles.balanceDotRow}>
               <View style={styles.balanceDot} />
@@ -221,78 +222,64 @@ export const ExitDonationScreen: React.FC<ExitDonationScreenProps> = ({
           <View style={styles.cardHeaderRow}>
             <Text style={styles.cardLabel}>Quantidade para Baixa</Text>
             <Text style={styles.maxNotice}>
-              Máximo: {maxStock} {selectedItem?.unit || 'un'}
+              Máximo: {maxStock} {unitLabel}
             </Text>
           </View>
 
-          {/* Stepper Controls */}
           <View style={styles.stepperContainer}>
             <TouchableOpacity
               activeOpacity={0.7}
-              onPress={handleMinus}
+              onPress={() => changeQuantity(quantity - 1)}
               style={styles.stepperActionBtn}
               testID="exit-minus-btn"
+              accessibilityLabel="Diminuir quantidade"
             >
               <MaterialCommunityIcons name="minus" size={24} color={colors.onSurface} />
             </TouchableOpacity>
 
             <View style={styles.stepperValueCol}>
               <View style={styles.stepperValueRow}>
-                <Text style={styles.stepperNumber}>{quantity}</Text>
-                <Text style={styles.stepperUnit}>{selectedItem?.unit || 'un'}</Text>
+                <Text style={styles.stepperNumber} testID="exit-qty-value">
+                  {quantity}
+                </Text>
+                <Text style={styles.stepperUnit}>{unitLabel}</Text>
               </View>
-              <Text style={styles.percentageText}>
-                {percentage}% do estoque atual
-              </Text>
+              <Text style={styles.percentageText}>{percentage}% do estoque atual</Text>
             </View>
 
             <TouchableOpacity
               activeOpacity={0.7}
-              onPress={handlePlus}
+              onPress={() => changeQuantity(quantity + 1)}
               style={styles.stepperActionBtn}
               testID="exit-plus-btn"
+              accessibilityLabel="Aumentar quantidade"
             >
               <MaterialCommunityIcons name="plus" size={24} color={colors.onSurface} />
             </TouchableOpacity>
           </View>
 
-          {/* Quick Presets */}
           <View style={styles.presetsRow}>
-            <TouchableOpacity
-              style={styles.presetBtn}
-              onPress={() => handleSetPreset(1)}
-            >
-              <Text style={styles.presetBtnText}>1 un</Text>
-            </TouchableOpacity>
-            <TouchableOpacity
-              style={styles.presetBtn}
-              onPress={() => handleSetPreset(5)}
-            >
-              <Text style={styles.presetBtnText}>5 un</Text>
-            </TouchableOpacity>
-            <TouchableOpacity
-              style={styles.presetBtn}
-              onPress={() => handleSetPreset(10)}
-            >
-              <Text style={styles.presetBtnText}>10 un</Text>
-            </TouchableOpacity>
+            {[1, 5, 10].map((preset) => (
+              <TouchableOpacity
+                key={preset}
+                style={[styles.presetBtn, preset > maxStock && styles.presetBtnDisabled]}
+                disabled={preset > maxStock}
+                onPress={() => changeQuantity(preset)}
+              >
+                <Text style={styles.presetBtnText}>{preset}</Text>
+              </TouchableOpacity>
+            ))}
             <TouchableOpacity
               style={[styles.presetBtn, styles.presetBtnHighlight]}
-              onPress={() => handleSetPreset(maxStock)}
+              onPress={() => changeQuantity(maxStock)}
             >
-              <Text style={[styles.presetBtnText, styles.presetBtnHighlightText]}>
-                Tudo
-              </Text>
+              <Text style={[styles.presetBtnText, styles.presetBtnHighlightText]}>Tudo</Text>
             </TouchableOpacity>
           </View>
 
           {errorMsg && (
             <View style={styles.errorAlert}>
-              <MaterialCommunityIcons
-                name="alert-circle"
-                size={16}
-                color={colors.error}
-              />
+              <MaterialCommunityIcons name="alert-circle" size={16} color={colors.error} />
               <Text style={styles.errorAlertText}>{errorMsg}</Text>
             </View>
           )}
@@ -302,56 +289,28 @@ export const ExitDonationScreen: React.FC<ExitDonationScreenProps> = ({
         <Card style={styles.sectionCard}>
           <Text style={styles.cardLabel}>Motivo da Saída</Text>
           <View style={styles.reasonList}>
-            {[
-              {
-                id: 'direta' as const,
-                title: 'Distribuição Direta para Família',
-                desc: 'Entrega pontual por demanda social',
-                icon: 'account-group',
-              },
-              {
-                id: 'cesta' as const,
-                title: 'Cesta Básica Emergencial',
-                desc: 'Composição de kit humanitário',
-                icon: 'shopping',
-              },
-              {
-                id: 'repasse' as const,
-                title: 'Repasse para Outra Instituição',
-                desc: 'Parcerias e abrigos conveniados',
-                icon: 'domain',
-              },
-              {
-                id: 'descarte' as const,
-                title: 'Descarte / Item Danificado',
-                desc: 'Avaria ou perda no armazenamento',
-                icon: 'delete-sweep',
-              },
-            ].map((r) => {
+            {REASONS.map((r) => {
               const isSelected = reason === r.id;
               return (
                 <TouchableOpacity
                   key={r.id}
                   activeOpacity={0.7}
-                  onPress={() => setReason(r.id)}
-                  style={[
-                    styles.reasonItem,
-                    isSelected && styles.reasonItemSelected,
-                  ]}
+                  onPress={() => {
+                    setReason(r.id);
+                    setBeneficiaryError(undefined);
+                  }}
+                  accessibilityRole="radio"
+                  accessibilityState={{ selected: isSelected }}
+                  style={[styles.reasonItem, isSelected && styles.reasonItemSelected]}
                 >
                   <MaterialCommunityIcons
-                    name={r.icon as any}
+                    name={r.icon}
                     size={22}
-                    color={isSelected ? colors.primaryContainer : colors.onSurfaceVariant}
+                    color={isSelected ? colors.primary : colors.onSurfaceVariant}
                     style={styles.reasonIcon}
                   />
                   <View style={styles.reasonTextCol}>
-                    <Text
-                      style={[
-                        styles.reasonTitle,
-                        isSelected && styles.reasonTitleSelected,
-                      ]}
-                    >
+                    <Text style={[styles.reasonTitle, isSelected && styles.reasonTitleSelected]}>
                       {r.title}
                     </Text>
                     <Text style={styles.reasonDesc}>{r.desc}</Text>
@@ -371,9 +330,14 @@ export const ExitDonationScreen: React.FC<ExitDonationScreenProps> = ({
         <Card style={styles.sectionCard}>
           <Input
             label="Destinatário / Beneficiário"
-            placeholder="Nome, CPF ou família..."
+            required={beneficiaryRequired}
+            placeholder="Nome, família ou instituição..."
             value={beneficiary}
-            onChangeText={setBeneficiary}
+            onChangeText={(text) => {
+              setBeneficiary(text);
+              if (beneficiaryError) setBeneficiaryError(undefined);
+            }}
+            error={beneficiaryError}
             leftIcon={
               <MaterialCommunityIcons
                 name="account-search"
@@ -384,22 +348,18 @@ export const ExitDonationScreen: React.FC<ExitDonationScreenProps> = ({
           />
         </Card>
 
-        {/* Submit Button */}
         <Button
           title="Confirmar Distribuição"
           onPress={handleSubmit}
           disabled={maxStock <= 0}
-          icon={
-            <MaterialCommunityIcons
-              name="check-circle"
-              size={20}
-              color={colors.onPrimary}
-            />
-          }
+          icon={<MaterialCommunityIcons name="check-circle" size={20} color={colors.onPrimary} />}
           style={styles.submitBtn}
         />
+        {onCancel && (
+          <Button title="Cancelar" variant="ghost" onPress={onCancel} style={styles.cancelBtn} />
+        )}
       </ScrollView>
-    </SafeAreaView>
+    </View>
   );
 };
 
@@ -552,7 +512,7 @@ const styles = StyleSheet.create({
     color: colors.onSurfaceVariant,
   },
   itemChipTextSelected: {
-    color: colors.primaryContainer,
+    color: colors.primary,
     fontWeight: '600',
   },
   balanceBadgeRow: {
@@ -630,7 +590,7 @@ const styles = StyleSheet.create({
   },
   percentageText: {
     fontSize: 11,
-    color: colors.primaryContainer,
+    color: colors.primary,
     fontWeight: '600',
     marginTop: 2,
   },
@@ -655,7 +615,7 @@ const styles = StyleSheet.create({
     color: colors.onSurface,
   },
   presetBtnHighlightText: {
-    color: colors.primaryContainer,
+    color: colors.primary,
   },
   errorAlert: {
     flexDirection: 'row',
@@ -699,7 +659,7 @@ const styles = StyleSheet.create({
     color: colors.onSurface,
   },
   reasonTitleSelected: {
-    color: colors.primaryContainer,
+    color: colors.primary,
   },
   reasonDesc: {
     fontSize: 11,
@@ -708,5 +668,11 @@ const styles = StyleSheet.create({
   },
   submitBtn: {
     marginTop: spacing.sm,
+  },
+  cancelBtn: {
+    marginTop: spacing.xs,
+  },
+  presetBtnDisabled: {
+    opacity: 0.4,
   },
 });

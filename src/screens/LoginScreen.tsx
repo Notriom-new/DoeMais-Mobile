@@ -4,7 +4,6 @@ import {
   Text,
   StyleSheet,
   ScrollView,
-  SafeAreaView,
   TouchableOpacity,
   KeyboardAvoidingView,
   Platform,
@@ -15,20 +14,35 @@ import { spacing, borderRadius } from '../theme/spacing';
 import { Button } from '../components/Button';
 import { Input } from '../components/Input';
 import { Card } from '../components/Card';
-import { validateLoginForm, authenticateUser, validateRegisterForm, registerUser } from '../domain/auth';
+import {
+  validateLoginForm,
+  authenticateUser,
+  validateRegisterForm,
+  registerUser,
+  DEFAULT_ONG_NAME,
+  MIN_REGISTER_PASSWORD_LENGTH,
+} from '../domain/auth';
 import { UserProfile } from '../types/auth';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 
 export interface LoginScreenProps {
-  onLoginSuccess: (user: UserProfile) => void;
+  onLoginSuccess: (user: UserProfile, options?: { rememberMe: boolean }) => void;
+  /** Usuário salvo neste aparelho; quando presente, exibe o login por biometria. */
+  rememberedUser?: UserProfile | null;
+  /** Dispara a verificação biométrica do aparelho. Retorna true se autenticou. */
+  onBiometricLogin?: () => Promise<boolean>;
 }
 
-export const LoginScreen: React.FC<LoginScreenProps> = ({ onLoginSuccess }) => {
+export const LoginScreen: React.FC<LoginScreenProps> = ({
+  onLoginSuccess,
+  rememberedUser,
+  onBiometricLogin,
+}) => {
   const [mode, setMode] = useState<'login' | 'register'>('login');
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [selectedOng, setSelectedOng] = useState('ONG Esperança Viva — Unidade Central');
+  const selectedOng = DEFAULT_ONG_NAME;
   const [showPassword, setShowPassword] = useState(false);
   const [rememberMe, setRememberMe] = useState(true);
   const [loading, setLoading] = useState(false);
@@ -46,7 +60,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onLoginSuccess }) => {
     setLoading(true);
     try {
       const user = await authenticateUser(email, password);
-      onLoginSuccess(user);
+      onLoginSuccess(user, { rememberMe });
     } catch (err: any) {
       setErrors({ general: err.message || 'Erro ao realizar login.' });
     } finally {
@@ -67,7 +81,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onLoginSuccess }) => {
     try {
       const newUser = await registerUser(name, email, password, selectedOng);
       Alert.alert('Conta Criada com Sucesso!', `Bem-vindo(a), ${newUser.name}! Você já está conectado.`);
-      onLoginSuccess(newUser);
+      onLoginSuccess(newUser, { rememberMe });
     } catch (err: any) {
       setErrors({ general: err.message || 'Erro ao cadastrar conta.' });
     } finally {
@@ -76,19 +90,23 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onLoginSuccess }) => {
   };
 
   const handleBiometrics = async () => {
+    if (!onBiometricLogin) return;
+    setErrors({});
     setLoading(true);
     try {
-      const user = await authenticateUser('coordenador@esperancaviva.org', 'doemais2026');
-      onLoginSuccess(user);
+      const ok = await onBiometricLogin();
+      if (!ok) setErrors({ general: 'Biometria não confirmada. Entre com e-mail e senha.' });
     } catch {
-      setErrors({ general: 'Não foi possível validar biometria.' });
+      setErrors({ general: 'Não foi possível validar a biometria.' });
     } finally {
       setLoading(false);
     }
   };
 
+  const showBiometrics = mode === 'login' && Boolean(rememberedUser && onBiometricLogin);
+
   return (
-    <SafeAreaView style={styles.safeArea}>
+    <View style={styles.safeArea}>
       <KeyboardAvoidingView
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
         style={styles.keyboardView}
@@ -262,14 +280,21 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onLoginSuccess }) => {
                 />
               }
               onRightIconPress={() => setShowPassword(!showPassword)}
+              helperText={
+                mode === 'register'
+                  ? `Mínimo de ${MIN_REGISTER_PASSWORD_LENGTH} caracteres.`
+                  : undefined
+              }
             />
 
-            {/* Remember Me Option (apenas no login) */}
+            {/* Remember Me Option: mantém a sessão e habilita biometria */}
             {mode === 'login' && (
               <TouchableOpacity
                 activeOpacity={0.7}
                 style={styles.rememberRow}
                 onPress={() => setRememberMe(!rememberMe)}
+                accessibilityRole="checkbox"
+                accessibilityState={{ checked: rememberMe }}
               >
                 <MaterialCommunityIcons
                   name={rememberMe ? 'checkbox-marked' : 'checkbox-blank-outline'}
@@ -295,8 +320,8 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onLoginSuccess }) => {
               style={styles.submitBtn}
             />
 
-            {/* Divider & Biometrics (apenas no login) */}
-            {mode === 'login' && (
+            {/* Divider & Biometrics (apenas no login, para o usuário lembrado) */}
+            {showBiometrics && (
               <>
                 <View style={styles.dividerRow}>
                   <View style={styles.dividerLine} />
@@ -305,7 +330,8 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onLoginSuccess }) => {
                 </View>
 
                 <Button
-                  title="Entrar com Biometria / Face ID"
+                  title={`Entrar como ${rememberedUser?.name.split(' ')[0]} (biometria)`}
+                  testID="biometric-login-btn"
                   variant="secondary"
                   onPress={handleBiometrics}
                   icon={
@@ -368,17 +394,15 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onLoginSuccess }) => {
                 size={16}
                 color={colors.primaryContainer}
               />
-              <Text style={styles.auditText}>
-                Ambiente auditado · DoeMais Core v2.4 (UNIVALI PI8)
-              </Text>
+              <Text style={styles.auditText}>DoeMais Mobile · UNIVALI PI8</Text>
             </View>
             <Text style={styles.subAuditText}>
-              Acesso restrito e criptografado para voluntários autorizados.
+              Acesso restrito a voluntários autorizados.
             </Text>
           </View>
         </ScrollView>
       </KeyboardAvoidingView>
-    </SafeAreaView>
+    </View>
   );
 };
 

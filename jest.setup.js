@@ -8,10 +8,34 @@ jest.mock('react-native-safe-area-context', () => {
   return {
     SafeAreaProvider: ({ children }: any) => children,
     SafeAreaConsumer: ({ children }: any) => children(insets),
+    SafeAreaView: ({ children }: any) => children,
     useSafeAreaInsets: () => insets,
     useSafeAreaFrame: () => ({ x: 0, y: 0, width: 390, height: 844 }),
   };
 });
+
+// Armazenamento local em memória
+jest.mock('@react-native-async-storage/async-storage', () =>
+  require('@react-native-async-storage/async-storage/jest/async-storage-mock')
+);
+
+// Hash de senha com o crypto do Node (mesmo algoritmo do expo-crypto)
+jest.mock('expo-crypto', () => {
+  const nodeCrypto = require('crypto');
+  return {
+    CryptoDigestAlgorithm: { SHA256: 'SHA-256' },
+    digestStringAsync: async (_algorithm: string, data: string) =>
+      nodeCrypto.createHash('sha256').update(data).digest('hex'),
+    getRandomBytes: (n: number) => new Uint8Array(nodeCrypto.randomBytes(n)),
+  };
+});
+
+// Biometria: indisponível por padrão; testes podem sobrescrever com mockResolvedValue
+jest.mock('expo-local-authentication', () => ({
+  hasHardwareAsync: jest.fn(async () => false),
+  isEnrolledAsync: jest.fn(async () => false),
+  authenticateAsync: jest.fn(async () => ({ success: false })),
+}));
 
 // Mock de @expo/vector-icons para testes unitários limpos e sem dependência de fontes nativas
 jest.mock('@expo/vector-icons', () => {

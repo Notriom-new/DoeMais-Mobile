@@ -18,16 +18,20 @@
       "adaptiveIcon": {
         "backgroundColor": "#10B981"
       },
-      "permissions": [
-        "CAMERA"
-      ]
+      "permissions": []
     },
     "web": {
       "favicon": "./assets/favicon.png"
     },
     "plugins": [
       "expo-asset",
-      "expo-font"
+      "expo-font",
+      [
+        "expo-local-authentication",
+        {
+          "faceIDPermission": "Permitir que o DoeMais use o Face ID para entrar rapidamente na sua conta."
+        }
+      ]
     ],
     "extra": {
       "eas": {

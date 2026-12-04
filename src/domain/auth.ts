@@ -1,19 +1,35 @@
+import * as Crypto from 'expo-crypto';
 import { AuthValidationResult, UserProfile } from '../types/auth';
+import { readJSON, writeJSON, STORAGE_KEYS } from '../services/storage';
+import { createId } from './ids';
+
+/**
+ * ATENÇÃO: esta autenticação é 100% local (MVP offline). As senhas nunca são
+ * guardadas em texto puro (SHA-256 com salt por usuário), mas para produção
+ * multiusuário a validação deve ir para um backend.
+ */
 
 interface StoredUser extends UserProfile {
+  salt: string;
   passwordHash: string;
 }
 
-// Banco em memória inicial com usuários pré-cadastrados para o MVP de testes e demonstração do Projeto Integrador
-const USERS_DB: StoredUser[] = [
+export const DEFAULT_ONG_NAME = 'ONG Esperança Viva — Unidade Central';
+export const MIN_REGISTER_PASSWORD_LENGTH = 6;
+
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const INVALID_CREDENTIALS = 'Credenciais inválidas. Verifique seu e-mail e senha.';
+
+/** Contas de demonstração (senha: doemais2026), criadas no primeiro uso. */
+const DEMO_PASSWORD = 'doemais2026';
+const DEMO_USERS: UserProfile[] = [
   {
     id: 'usr-1',
     name: 'Helena Santos',
     email: 'coordenador@esperancaviva.org',
     role: 'COORDINATOR',
     ongId: 'ong-1',
-    ongName: 'ONG Esperança Viva — Unidade Central',
-    passwordHash: 'doemais2026',
+    ongName: DEFAULT_ONG_NAME,
   },
   {
     id: 'usr-2',
@@ -21,10 +37,63 @@ const USERS_DB: StoredUser[] = [
     email: 'voluntario@doemais.org',
     role: 'VOLUNTEER',
     ongId: 'ong-1',
-    ongName: 'ONG Esperança Viva — Unidade Central',
-    passwordHash: 'doemais2026',
+    ongName: DEFAULT_ONG_NAME,
   },
 ];
+
+function toHex(bytes: Uint8Array): string {
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+function generateSalt(): string {
+  return toHex(Crypto.getRandomBytes(16));
+}
+
+export async function hashPassword(password: string, salt: string): Promise<string> {
+  return Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, `${salt}:${password}`);
+}
+
+function toProfile(user: StoredUser): UserProfile {
+  const { salt: _salt, passwordHash: _hash, ...profile } = user;
+  return profile;
+}
+
+let usersCache: StoredUser[] | null = null;
+
+async function loadUsers(): Promise<StoredUser[]> {
+  if (usersCache) return usersCache;
+
+  const stored = await readJSON<StoredUser[]>(STORAGE_KEYS.users);
+  if (stored && stored.length > 0) {
+    usersCache = stored;
+    return stored;
+  }
+
+  const seeded: StoredUser[] = [];
+  for (const demo of DEMO_USERS) {
+    const salt = generateSalt();
+    seeded.push({ ...demo, salt, passwordHash: await hashPassword(DEMO_PASSWORD, salt) });
+  }
+  usersCache = seeded;
+  await writeJSON(STORAGE_KEYS.users, seeded);
+  return seeded;
+}
+
+async function saveUsers(users: StoredUser[]): Promise<void> {
+  usersCache = users;
+  await writeJSON(STORAGE_KEYS.users, users);
+}
+
+/** Apenas para testes: descarta o cache em memória. */
+export function __resetAuthCacheForTests(): void {
+  usersCache = null;
+}
+
+function validateEmail(email: string): string | undefined {
+  if (!email) return 'E-mail é obrigatório.';
+  if (!EMAIL_REGEX.test(email)) return 'Informe um e-mail válido.';
+  return undefined;
+}
 
 /**
  * Validação de formulário de login (E-mail e Senha)
@@ -32,28 +101,17 @@ const USERS_DB: StoredUser[] = [
 export function validateLoginForm(email?: string, password?: string): AuthValidationResult {
   const errors: AuthValidationResult['errors'] = {};
 
-  const trimmedEmail = (email || '').trim();
+  const emailError = validateEmail((email || '').trim());
+  if (emailError) errors.email = emailError;
+
   const trimmedPassword = (password || '').trim();
-
-  if (!trimmedEmail) {
-    errors.email = 'E-mail é obrigatório.';
-  } else {
-    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-    if (!emailRegex.test(trimmedEmail)) {
-      errors.email = 'Informe um e-mail válido.';
-    }
-  }
-
   if (!trimmedPassword) {
     errors.password = 'Senha é obrigatória.';
   } else if (trimmedPassword.length < 4) {
     errors.password = 'A senha deve ter pelo menos 4 caracteres.';
   }
 
-  return {
-    isValid: Object.keys(errors).length === 0,
-    errors,
-  };
+  return { isValid: Object.keys(errors).length === 0, errors };
 }
 
 export interface RegisterValidationResult {
@@ -77,34 +135,23 @@ export function validateRegisterForm(
   const errors: RegisterValidationResult['errors'] = {};
 
   const trimmedName = (name || '').trim();
-  const trimmedEmail = (email || '').trim();
-  const trimmedPassword = (password || '').trim();
-
   if (!trimmedName) {
     errors.name = 'Nome completo é obrigatório.';
   } else if (trimmedName.length < 3) {
     errors.name = 'O nome deve ter pelo menos 3 caracteres.';
   }
 
-  if (!trimmedEmail) {
-    errors.email = 'E-mail é obrigatório.';
-  } else {
-    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-    if (!emailRegex.test(trimmedEmail)) {
-      errors.email = 'Informe um e-mail válido.';
-    }
-  }
+  const emailError = validateEmail((email || '').trim());
+  if (emailError) errors.email = emailError;
 
+  const trimmedPassword = (password || '').trim();
   if (!trimmedPassword) {
     errors.password = 'Senha é obrigatória.';
-  } else if (trimmedPassword.length < 4) {
-    errors.password = 'A senha deve ter pelo menos 4 caracteres.';
+  } else if (trimmedPassword.length < MIN_REGISTER_PASSWORD_LENGTH) {
+    errors.password = `A senha deve ter pelo menos ${MIN_REGISTER_PASSWORD_LENGTH} caracteres.`;
   }
 
-  return {
-    isValid: Object.keys(errors).length === 0,
-    errors,
-  };
+  return { isValid: Object.keys(errors).length === 0, errors };
 }
 
 /**
@@ -114,87 +161,60 @@ export async function registerUser(
   name: string,
   email: string,
   password: string,
-  ongName: string = 'ONG Esperança Viva — Unidade Central'
+  ongName: string = DEFAULT_ONG_NAME
 ): Promise<UserProfile> {
   const validation = validateRegisterForm(name, email, password);
   if (!validation.isValid) {
-    const firstError =
-      validation.errors.name || validation.errors.email || validation.errors.password || 'Dados inválidos.';
-    throw new Error(firstError);
+    const { errors } = validation;
+    throw new Error(errors.name || errors.email || errors.password || 'Dados inválidos.');
   }
 
   const cleanEmail = email.trim().toLowerCase();
-  const cleanName = name.trim();
-  const cleanPassword = password.trim();
+  const users = await loadUsers();
 
-  const existing = USERS_DB.find((u) => u.email.toLowerCase() === cleanEmail);
-  if (existing) {
+  if (users.some((u) => u.email.toLowerCase() === cleanEmail)) {
     throw new Error('Este e-mail já está cadastrado no sistema.');
   }
 
+  const salt = generateSalt();
   const newUser: StoredUser = {
-    id: `usr-${Date.now()}`,
-    name: cleanName,
+    id: createId('usr'),
+    name: name.trim(),
     email: cleanEmail,
     role: 'VOLUNTEER',
     ongId: 'ong-1',
     ongName,
-    passwordHash: cleanPassword,
+    salt,
+    passwordHash: await hashPassword(password.trim(), salt),
   };
 
-  USERS_DB.push(newUser);
-
-  return {
-    id: newUser.id,
-    name: newUser.name,
-    email: newUser.email,
-    role: newUser.role,
-    ongId: newUser.ongId,
-    ongName: newUser.ongName,
-  };
+  await saveUsers([...users, newUser]);
+  return toProfile(newUser);
 }
 
 /**
- * Autenticação de usuário com credenciais
+ * Autenticação de usuário com credenciais.
+ * A mensagem de erro é a mesma para e-mail inexistente e senha errada,
+ * para não revelar quais e-mails estão cadastrados.
  */
-export async function authenticateUser(
-  email: string,
-  password: string
-): Promise<UserProfile> {
+export async function authenticateUser(email: string, password: string): Promise<UserProfile> {
   const validation = validateLoginForm(email, password);
   if (!validation.isValid) {
-    const firstError = validation.errors.email || validation.errors.password || 'Dados inválidos.';
-    throw new Error(firstError);
+    throw new Error(validation.errors.email || validation.errors.password || 'Dados inválidos.');
   }
 
   const cleanEmail = email.trim().toLowerCase();
-  const cleanPassword = password.trim();
+  const users = await loadUsers();
+  const found = users.find((u) => u.email.toLowerCase() === cleanEmail);
 
-  // Verifica na base de usuários cadastrados
-  const found = USERS_DB.find((u) => u.email.toLowerCase() === cleanEmail);
-
-  if (found && (found.passwordHash === cleanPassword || cleanPassword === 'doemais2026')) {
-    return {
-      id: found.id,
-      name: found.name,
-      email: found.email,
-      role: found.role,
-      ongId: found.ongId,
-      ongName: found.ongName,
-    };
+  if (!found) {
+    throw new Error(INVALID_CREDENTIALS);
   }
 
-  // Permite login com qualquer e-mail válido com a senha mestre de demonstração
-  if (cleanPassword === 'doemais2026') {
-    return {
-      id: `usr-${Date.now()}`,
-      name: 'Voluntário DoeMais',
-      email: cleanEmail,
-      role: 'VOLUNTEER',
-      ongId: 'ong-1',
-      ongName: 'ONG Esperança Viva — Unidade Central',
-    };
+  const hash = await hashPassword(password.trim(), found.salt);
+  if (hash !== found.passwordHash) {
+    throw new Error(INVALID_CREDENTIALS);
   }
 
-  throw new Error('Credenciais inválidas. Verifique seu e-mail e senha.');
+  return toProfile(found);
 }

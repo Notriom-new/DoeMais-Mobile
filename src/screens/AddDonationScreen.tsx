@@ -1,26 +1,33 @@
 import React, { useState } from 'react';
-import {
-  View,
-  Text,
-  StyleSheet,
-  ScrollView,
-  SafeAreaView,
-  TouchableOpacity,
-  TextInput,
-  Alert,
-} from 'react-native';
+import { View, Text, StyleSheet, ScrollView, TouchableOpacity, TextInput } from 'react-native';
 import { colors } from '../theme/colors';
 import { spacing, borderRadius } from '../theme/spacing';
 import { Button } from '../components/Button';
 import { Input } from '../components/Input';
 import { Card } from '../components/Card';
-import { DonationCategory, DonationItem } from '../types/inventory';
+import {
+  DonationCategory,
+  DonationUnit,
+  DONATION_UNITS,
+  NewDonationInput,
+} from '../types/inventory';
+import { DonationFormErrors, validateDonationForm } from '../domain/inventory';
+import { maskDateBR } from '../domain/date';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 
 export interface AddDonationScreenProps {
-  onAddDonation: (item: Omit<DonationItem, 'id' | 'createdAt' | 'updatedAt'>) => void;
+  onAddDonation: (item: NewDonationInput) => void;
   onCancel?: () => void;
 }
+
+type IconName = React.ComponentProps<typeof MaterialCommunityIcons>['name'];
+
+const CATEGORIES: { label: DonationCategory; icon: IconName; desc: string }[] = [
+  { label: 'Alimentos', icon: 'food-apple-outline', desc: 'Cestas e grãos' },
+  { label: 'Higiene', icon: 'bottle-tonic-outline', desc: 'Limpeza pessoal' },
+  { label: 'Vestuário', icon: 'tshirt-crew-outline', desc: 'Roupas / cobertores' },
+  { label: 'Medicamentos', icon: 'medical-bag', desc: 'Primeiros socorros' },
+];
 
 export const AddDonationScreen: React.FC<AddDonationScreenProps> = ({
   onAddDonation,
@@ -28,51 +35,51 @@ export const AddDonationScreen: React.FC<AddDonationScreenProps> = ({
 }) => {
   const [name, setName] = useState('');
   const [category, setCategory] = useState<DonationCategory>('Alimentos');
-  const [quantity, setQuantity] = useState(10);
-  const [unit, setUnit] = useState<DonationItem['unit']>('Unidades');
-  const [expirationDate, setExpirationDate] = useState('2026-12-31');
+  const [quantity, setQuantity] = useState('10');
+  const [unit, setUnit] = useState<DonationUnit>('Unidades');
+  const [expirationDate, setExpirationDate] = useState('');
   const [isNonPerishable, setIsNonPerishable] = useState(false);
-  const [source, setSource] = useState('Campanha Comunitária');
-  const [location, setLocation] = useState('Galpão Central - Prateleira A');
-  const [errorName, setErrorName] = useState<string | undefined>();
+  const [source, setSource] = useState('');
+  const [location, setLocation] = useState('');
+  const [errors, setErrors] = useState<DonationFormErrors>({});
 
-  const categories: { label: DonationCategory; icon: string; desc: string }[] = [
-    { label: 'Alimentos', icon: 'food-apple-outline', desc: 'Cestas e grãos' },
-    { label: 'Higiene', icon: 'bottle-tonic-outline', desc: 'Limpeza pessoal' },
-    { label: 'Vestuário', icon: 'tshirt-crew-outline', desc: 'Roupas / cobertores' },
-    { label: 'Medicamentos', icon: 'medical-bag', desc: 'Primeiros socorros' },
-  ];
+  const numericQty = parseInt(quantity, 10) || 0;
+
+  const clearError = (field: keyof DonationFormErrors) => {
+    if (errors[field]) setErrors((prev) => ({ ...prev, [field]: undefined }));
+  };
 
   const handleMinusQty = () => {
-    if (quantity > 1) {
-      setQuantity(quantity - 1);
-    }
+    if (numericQty > 1) setQuantity(String(numericQty - 1));
+    clearError('quantity');
   };
 
   const handlePlusQty = () => {
-    setQuantity(quantity + 1);
+    setQuantity(String(numericQty + 1));
+    clearError('quantity');
   };
 
   const handleSubmit = () => {
-    if (!name.trim()) {
-      setErrorName('Informe o nome do item doado.');
+    const result = validateDonationForm({ name, quantity, expirationDate, isNonPerishable });
+    if (!result.isValid) {
+      setErrors(result.errors);
       return;
     }
 
     onAddDonation({
       name: name.trim(),
       category,
-      quantity,
+      quantity: result.quantity!,
       unit,
-      expirationDate: isNonPerishable ? undefined : expirationDate,
+      expirationDate: isNonPerishable ? undefined : result.expirationDateISO,
       isNonPerishable,
-      source,
-      location,
+      source: source.trim() || undefined,
+      location: location.trim() || undefined,
     });
   };
 
   return (
-    <SafeAreaView style={styles.safeArea}>
+    <View style={styles.safeArea}>
       <ScrollView
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
@@ -81,42 +88,13 @@ export const AddDonationScreen: React.FC<AddDonationScreenProps> = ({
         {/* Header Title Section */}
         <View style={styles.headerTitleBox}>
           <View style={styles.headerTagRow}>
-            <MaterialCommunityIcons
-              name="plus-circle"
-              size={18}
-              color={colors.primaryContainer}
-            />
+            <MaterialCommunityIcons name="plus-circle" size={18} color={colors.primaryContainer} />
             <Text style={styles.headerTagText}>GESTÃO DE DOAÇÕES</Text>
           </View>
           <Text style={styles.headerTitle}>Nova Entrada de Doação</Text>
           <Text style={styles.headerSubtitle}>
             Cadastre novos itens recebidos no estoque da ONG com facilidade e rapidez.
           </Text>
-        </View>
-
-        {/* Barcode Quick Scan Banner */}
-        <View style={styles.scanBanner}>
-          <View style={styles.scanIconBox}>
-            <MaterialCommunityIcons
-              name="barcode-scan"
-              size={22}
-              color={colors.primary}
-            />
-          </View>
-          <View style={styles.scanTextBox}>
-            <Text style={styles.scanTitle}>Entrada por Código</Text>
-            <Text style={styles.scanDesc}>
-              Bipe o código de barras para preenchimento rápido.
-            </Text>
-          </View>
-          <TouchableOpacity
-            activeOpacity={0.8}
-            style={styles.scanBtn}
-            onPress={() => Alert.alert('Scanner', 'Câmera do dispositivo pronta para leitura de EAN/QRCode.')}
-          >
-            <MaterialCommunityIcons name="camera" size={16} color={colors.onPrimary} />
-            <Text style={styles.scanBtnText}>Escanear</Text>
-          </TouchableOpacity>
         </View>
 
         {/* Main Form Fields */}
@@ -129,9 +107,9 @@ export const AddDonationScreen: React.FC<AddDonationScreenProps> = ({
             value={name}
             onChangeText={(text) => {
               setName(text);
-              if (errorName) setErrorName(undefined);
+              clearError('name');
             }}
-            error={errorName}
+            error={errors.name}
             leftIcon={
               <MaterialCommunityIcons
                 name="package-variant-closed"
@@ -148,37 +126,26 @@ export const AddDonationScreen: React.FC<AddDonationScreenProps> = ({
               <Text style={styles.requiredStar}> *</Text>
             </View>
             <View style={styles.categoryGrid}>
-              {categories.map((cat) => {
+              {CATEGORIES.map((cat) => {
                 const isSelected = category === cat.label;
                 return (
                   <TouchableOpacity
                     key={cat.label}
                     activeOpacity={0.7}
                     onPress={() => setCategory(cat.label)}
-                    style={[
-                      styles.categoryCard,
-                      isSelected && styles.categoryCardSelected,
-                    ]}
+                    accessibilityRole="radio"
+                    accessibilityState={{ selected: isSelected }}
+                    style={[styles.categoryCard, isSelected && styles.categoryCardSelected]}
                   >
-                    <View
-                      style={[
-                        styles.catIconCircle,
-                        isSelected && styles.catIconCircleSelected,
-                      ]}
-                    >
+                    <View style={[styles.catIconCircle, isSelected && styles.catIconCircleSelected]}>
                       <MaterialCommunityIcons
-                        name={cat.icon as any}
+                        name={cat.icon}
                         size={20}
                         color={isSelected ? colors.onPrimary : colors.onSurfaceVariant}
                       />
                     </View>
                     <View style={styles.catTextCol}>
-                      <Text
-                        style={[
-                          styles.catTitle,
-                          isSelected && styles.catTitleSelected,
-                        ]}
-                      >
+                      <Text style={[styles.catTitle, isSelected && styles.catTitleSelected]}>
                         {cat.label}
                       </Text>
                       <Text style={styles.catDesc}>{cat.desc}</Text>
@@ -189,47 +156,66 @@ export const AddDonationScreen: React.FC<AddDonationScreenProps> = ({
             </View>
           </View>
 
-          {/* Quantity & Unit Stepper */}
+          {/* Quantity Stepper */}
           <View style={styles.sectionContainer}>
             <View style={styles.sectionLabelRow}>
               <Text style={styles.sectionLabel}>Quantidade Recebida</Text>
               <Text style={styles.requiredStar}> *</Text>
             </View>
-            <View style={styles.quantityRow}>
-              <View style={styles.stepperContainer}>
-                <TouchableOpacity
-                  activeOpacity={0.7}
-                  onPress={handleMinusQty}
-                  style={styles.stepperBtn}
-                  testID="qty-minus-btn"
-                >
-                  <MaterialCommunityIcons name="minus" size={20} color={colors.onSurface} />
-                </TouchableOpacity>
+            <View style={styles.stepperContainer}>
+              <TouchableOpacity
+                activeOpacity={0.7}
+                onPress={handleMinusQty}
+                style={styles.stepperBtn}
+                testID="qty-minus-btn"
+                accessibilityLabel="Diminuir quantidade"
+              >
+                <MaterialCommunityIcons name="minus" size={20} color={colors.onSurface} />
+              </TouchableOpacity>
 
-                <TextInput
-                  value={String(quantity)}
-                  onChangeText={(val) => {
-                    const parsed = parseInt(val, 10);
-                    if (!isNaN(parsed) && parsed > 0) setQuantity(parsed);
-                  }}
-                  keyboardType="numeric"
-                  style={styles.quantityInput}
-                />
+              <TextInput
+                value={quantity}
+                onChangeText={(val) => {
+                  setQuantity(val.replace(/\D/g, '').slice(0, 6));
+                  clearError('quantity');
+                }}
+                keyboardType="number-pad"
+                style={styles.quantityInput}
+                testID="qty-input"
+                accessibilityLabel="Quantidade recebida"
+              />
 
-                <TouchableOpacity
-                  activeOpacity={0.7}
-                  onPress={handlePlusQty}
-                  style={styles.stepperBtn}
-                  testID="qty-plus-btn"
-                >
-                  <MaterialCommunityIcons name="plus" size={20} color={colors.onSurface} />
-                </TouchableOpacity>
-              </View>
+              <TouchableOpacity
+                activeOpacity={0.7}
+                onPress={handlePlusQty}
+                style={styles.stepperBtn}
+                testID="qty-plus-btn"
+                accessibilityLabel="Aumentar quantidade"
+              >
+                <MaterialCommunityIcons name="plus" size={20} color={colors.onSurface} />
+              </TouchableOpacity>
+            </View>
+            {errors.quantity && <Text style={styles.fieldError}>{errors.quantity}</Text>}
 
-              {/* Units Picker Options */}
-              <View style={styles.unitPicker}>
-                <Text style={styles.unitCurrent}>{unit}</Text>
-              </View>
+            {/* Unit selector */}
+            <View style={styles.unitRow}>
+              {DONATION_UNITS.map((u) => {
+                const isSelected = unit === u;
+                return (
+                  <TouchableOpacity
+                    key={u}
+                    onPress={() => setUnit(u)}
+                    testID={`unit-${u}`}
+                    accessibilityRole="radio"
+                    accessibilityState={{ selected: isSelected }}
+                    style={[styles.unitChip, isSelected && styles.unitChipSelected]}
+                  >
+                    <Text style={[styles.unitChipText, isSelected && styles.unitChipTextSelected]}>
+                      {u}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
             </View>
           </View>
 
@@ -237,11 +223,7 @@ export const AddDonationScreen: React.FC<AddDonationScreenProps> = ({
           <View style={styles.expirationCard}>
             <View style={styles.expHeaderRow}>
               <View style={styles.expTitleRow}>
-                <MaterialCommunityIcons
-                  name="calendar-clock"
-                  size={18}
-                  color={colors.tertiary}
-                />
+                <MaterialCommunityIcons name="calendar-clock" size={18} color={colors.tertiary} />
                 <Text style={styles.expLabel}>Data de Validade</Text>
               </View>
               <View style={styles.fifoBadge}>
@@ -252,76 +234,74 @@ export const AddDonationScreen: React.FC<AddDonationScreenProps> = ({
             {!isNonPerishable && (
               <TextInput
                 value={expirationDate}
-                onChangeText={setExpirationDate}
-                placeholder="AAAA-MM-DD"
+                onChangeText={(text) => {
+                  setExpirationDate(maskDateBR(text));
+                  clearError('expirationDate');
+                }}
+                placeholder="DD/MM/AAAA"
                 placeholderTextColor={colors.outline}
-                style={styles.dateInput}
+                keyboardType="number-pad"
+                maxLength={10}
+                style={[styles.dateInput, errors.expirationDate ? styles.dateInputError : null]}
+                testID="expiration-input"
+                accessibilityLabel="Data de validade"
               />
+            )}
+            {errors.expirationDate && !isNonPerishable && (
+              <Text style={styles.fieldError}>{errors.expirationDate}</Text>
             )}
 
             <TouchableOpacity
               activeOpacity={0.7}
-              onPress={() => setIsNonPerishable(!isNonPerishable)}
+              onPress={() => {
+                setIsNonPerishable(!isNonPerishable);
+                clearError('expirationDate');
+              }}
               style={styles.checkboxRow}
+              accessibilityRole="checkbox"
+              accessibilityState={{ checked: isNonPerishable }}
+              testID="non-perishable-toggle"
             >
               <MaterialCommunityIcons
                 name={isNonPerishable ? 'checkbox-marked' : 'checkbox-blank-outline'}
                 size={20}
                 color={isNonPerishable ? colors.primaryContainer : colors.outline}
               />
-              <Text style={styles.checkboxText}>
-                Item não perecível (sem validade crítica)
-              </Text>
+              <Text style={styles.checkboxText}>Item não perecível (sem validade crítica)</Text>
             </TouchableOpacity>
           </View>
 
           {/* Origin & Location */}
-          <View style={styles.metaRow}>
-            <View style={styles.metaCol}>
-              <Text style={styles.metaLabel}>Origem da Doação</Text>
-              <View style={styles.metaBox}>
-                <MaterialCommunityIcons
-                  name="hand-heart"
-                  size={16}
-                  color={colors.primary}
-                />
-                <Text style={styles.metaValue} numberOfLines={1}>
-                  {source}
-                </Text>
-              </View>
-            </View>
-
-            <View style={styles.metaCol}>
-              <Text style={styles.metaLabel}>Local no Galpão</Text>
-              <View style={styles.metaBox}>
-                <MaterialCommunityIcons
-                  name="warehouse"
-                  size={16}
-                  color={colors.secondary}
-                />
-                <Text style={styles.metaValue} numberOfLines={1}>
-                  {location}
-                </Text>
-              </View>
-            </View>
-          </View>
+          <Input
+            label="Origem da Doação"
+            placeholder="Ex.: Campanha do Agasalho, Pessoa Física..."
+            value={source}
+            onChangeText={setSource}
+            leftIcon={<MaterialCommunityIcons name="hand-heart" size={18} color={colors.primary} />}
+          />
+          <Input
+            label="Local no Galpão"
+            placeholder="Ex.: Prateleira A2"
+            value={location}
+            onChangeText={setLocation}
+            leftIcon={<MaterialCommunityIcons name="warehouse" size={18} color={colors.secondary} />}
+          />
 
           {/* Action Buttons */}
           <Button
             title="Confirmar Entrada"
             onPress={handleSubmit}
             icon={
-              <MaterialCommunityIcons
-                name="check-circle-outline"
-                size={20}
-                color={colors.onPrimary}
-              />
+              <MaterialCommunityIcons name="check-circle-outline" size={20} color={colors.onPrimary} />
             }
             style={styles.submitBtn}
           />
+          {onCancel && (
+            <Button title="Cancelar" variant="ghost" onPress={onCancel} style={styles.cancelBtn} />
+          )}
         </Card>
       </ScrollView>
-    </SafeAreaView>
+    </View>
   );
 };
 
@@ -346,7 +326,7 @@ const styles = StyleSheet.create({
   headerTagText: {
     fontSize: 11,
     fontWeight: '700',
-    color: colors.primaryContainer,
+    color: colors.primary,
     marginLeft: 4,
     letterSpacing: 0.5,
   },
@@ -359,50 +339,6 @@ const styles = StyleSheet.create({
     fontSize: 13,
     color: colors.onSurfaceVariant,
     marginTop: 2,
-  },
-  scanBanner: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: 'rgba(16, 185, 129, 0.12)',
-    borderRadius: borderRadius.md,
-    padding: spacing.md,
-    marginBottom: spacing.md,
-  },
-  scanIconBox: {
-    width: 38,
-    height: 38,
-    borderRadius: 19,
-    backgroundColor: colors.surfaceContainerLowest,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginRight: 10,
-  },
-  scanTextBox: {
-    flex: 1,
-  },
-  scanTitle: {
-    fontSize: 14,
-    fontWeight: '600',
-    color: colors.onSurface,
-  },
-  scanDesc: {
-    fontSize: 11,
-    color: colors.onSurfaceVariant,
-  },
-  scanBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: colors.primary,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    borderRadius: borderRadius.default,
-    marginLeft: 6,
-  },
-  scanBtnText: {
-    fontSize: 12,
-    fontWeight: '600',
-    color: colors.onPrimary,
-    marginLeft: 4,
   },
   formCard: {
     padding: spacing.md,
@@ -464,18 +400,13 @@ const styles = StyleSheet.create({
     color: colors.onSurface,
   },
   catTitleSelected: {
-    color: colors.primaryContainer,
+    color: colors.primary,
   },
   catDesc: {
-    fontSize: 10,
+    fontSize: 11,
     color: colors.onSurfaceVariant,
   },
-  quantityRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-  },
   stepperContainer: {
-    flex: 1,
     height: 48,
     flexDirection: 'row',
     alignItems: 'center',
@@ -484,8 +415,8 @@ const styles = StyleSheet.create({
     paddingHorizontal: 4,
   },
   stepperBtn: {
-    width: 40,
-    height: 40,
+    width: 44,
+    height: 44,
     borderRadius: borderRadius.default,
     backgroundColor: colors.surfaceContainerLowest,
     alignItems: 'center',
@@ -498,20 +429,32 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     color: colors.onSurface,
   },
-  unitPicker: {
-    marginLeft: spacing.sm,
-    paddingHorizontal: spacing.md,
-    height: 48,
-    borderRadius: borderRadius.md,
-    backgroundColor: colors.surfaceContainerLow,
-    justifyContent: 'center',
-    alignItems: 'center',
-    minWidth: 100,
+  unitRow: {
+    flexDirection: 'row',
+    gap: 6,
+    marginTop: spacing.sm,
   },
-  unitCurrent: {
-    fontSize: 13,
+  unitChip: {
+    flex: 1,
+    minHeight: 36,
+    borderRadius: borderRadius.default,
+    backgroundColor: colors.surfaceContainerLow,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 1.5,
+    borderColor: 'transparent',
+  },
+  unitChipSelected: {
+    borderColor: colors.primaryContainer,
+    backgroundColor: 'rgba(16, 185, 129, 0.08)',
+  },
+  unitChipText: {
+    fontSize: 12,
     fontWeight: '600',
-    color: colors.onSurface,
+    color: colors.onSurfaceVariant,
+  },
+  unitChipTextSelected: {
+    color: colors.primary,
   },
   expirationCard: {
     backgroundColor: colors.surfaceContainerLow,
@@ -542,7 +485,7 @@ const styles = StyleSheet.create({
     borderRadius: borderRadius.full,
   },
   fifoText: {
-    fontSize: 10,
+    fontSize: 11,
     fontWeight: '600',
     color: colors.onSecondaryContainer,
   },
@@ -554,47 +497,32 @@ const styles = StyleSheet.create({
     fontSize: 14,
     color: colors.onSurface,
     marginVertical: spacing.xs,
+    borderWidth: 1,
+    borderColor: 'transparent',
+  },
+  dateInputError: {
+    borderColor: colors.error,
+  },
+  fieldError: {
+    fontSize: 12,
+    color: colors.error,
+    marginTop: 4,
   },
   checkboxRow: {
     flexDirection: 'row',
     alignItems: 'center',
     marginTop: 6,
+    minHeight: 32,
   },
   checkboxText: {
     fontSize: 12,
     color: colors.onSurfaceVariant,
     marginLeft: 6,
   },
-  metaRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    marginVertical: spacing.sm,
-  },
-  metaCol: {
-    flex: 1,
-    marginHorizontal: 2,
-  },
-  metaLabel: {
-    fontSize: 11,
-    fontWeight: '600',
-    color: colors.onSurfaceVariant,
-    marginBottom: 4,
-  },
-  metaBox: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: colors.surfaceContainerLow,
-    borderRadius: borderRadius.default,
-    paddingHorizontal: 8,
-    height: 38,
-  },
-  metaValue: {
-    fontSize: 11,
-    color: colors.onSurface,
-    marginLeft: 6,
-    flex: 1,
-  },
   submitBtn: {
     marginTop: spacing.md,
+  },
+  cancelBtn: {
+    marginTop: spacing.xs,
   },
 });

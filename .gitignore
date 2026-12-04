@@ -12,6 +12,11 @@ coverage/
 dist/
 web-build/
 
+# Build artifacts (publicar via EAS, não versionar)
+*.aab
+*.apk
+*.ipa
+
 # Native builds
 *.orig.*
 android/

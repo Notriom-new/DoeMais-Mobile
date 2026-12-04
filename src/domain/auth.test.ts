@@ -1,4 +1,12 @@
-import { validateLoginForm, authenticateUser, validateRegisterForm, registerUser } from './auth';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import {
+  validateLoginForm,
+  authenticateUser,
+  validateRegisterForm,
+  registerUser,
+  __resetAuthCacheForTests,
+} from './auth';
+import { STORAGE_KEYS } from '../services/storage';
 
 describe('Auth Domain - Regras de Negócio de Autenticação (TDD)', () => {
   describe('validateLoginForm', () => {
@@ -69,6 +77,45 @@ describe('Auth Domain - Regras de Negócio de Autenticação (TDD)', () => {
       await expect(
         authenticateUser('maria.voluntaria@gmail.com', 'senha_errada')
       ).rejects.toThrow('Credenciais inválidas. Verifique seu e-mail e senha.');
+    });
+  });
+
+  describe('Segurança', () => {
+    it('NÃO deve aceitar a senha de demonstração como senha-mestre de outros usuários', async () => {
+      // Antes, "doemais2026" autenticava qualquer e-mail, inclusive contas reais.
+      await expect(authenticateUser('maria.voluntaria@gmail.com', 'doemais2026')).rejects.toThrow(
+        'Credenciais inválidas'
+      );
+      await expect(authenticateUser('desconhecido@qualquer.com', 'doemais2026')).rejects.toThrow(
+        'Credenciais inválidas'
+      );
+    });
+
+    it('deve continuar aceitando as contas de demonstração', async () => {
+      const user = await authenticateUser('Coordenador@EsperancaViva.org ', 'doemais2026');
+      expect(user.role).toBe('COORDINATOR');
+    });
+
+    it('não deve gravar a senha em texto puro nem expô-la no perfil retornado', async () => {
+      const user = await registerUser('Ana Costa', 'ana@ong.org', 'minhaSenha!');
+      expect(JSON.stringify(user)).not.toContain('minhaSenha!');
+      expect(user).not.toHaveProperty('passwordHash');
+
+      const raw = await AsyncStorage.getItem(STORAGE_KEYS.users);
+      expect(raw).toBeTruthy();
+      expect(raw).not.toContain('minhaSenha!');
+    });
+
+    it('deve persistir usuários cadastrados entre reinícios do app', async () => {
+      await registerUser('Bruno Lima', 'bruno@ong.org', 'senha123');
+      __resetAuthCacheForTests(); // simula reabrir o app
+      const user = await authenticateUser('bruno@ong.org', 'senha123');
+      expect(user.name).toBe('Bruno Lima');
+    });
+
+    it('deve exigir senha de pelo menos 6 caracteres no cadastro', () => {
+      const result = validateRegisterForm('João Silva', 'joao@email.com', '12345');
+      expect(result.errors.password).toBe('A senha deve ter pelo menos 6 caracteres.');
     });
   });
 });

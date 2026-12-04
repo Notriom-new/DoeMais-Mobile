@@ -39,6 +39,7 @@ export const Button: React.FC<ButtonProps> = ({
   const isPrimary = variant === 'primary';
   const isSecondary = variant === 'secondary';
   const isOutline = variant === 'outline';
+  const isGhost = variant === 'ghost';
 
   return (
     <TouchableOpacity
@@ -46,6 +47,8 @@ export const Button: React.FC<ButtonProps> = ({
       onPress={onPress}
       disabled={disabled || loading}
       testID={testID}
+      accessibilityRole="button"
+      accessibilityState={{ disabled: disabled || loading, busy: loading }}
       style={[
         styles.buttonBase,
         isPrimary && styles.primaryButton,
@@ -66,6 +69,7 @@ export const Button: React.FC<ButtonProps> = ({
               isPrimary && styles.primaryText,
               isSecondary && styles.secondaryText,
               isOutline && styles.outlineText,
+              isGhost && styles.ghostText,
               disabled && styles.disabledText,
               textStyle,
             ]}
@@ -127,6 +131,9 @@ const styles = StyleSheet.create({
   },
   outlineText: {
     color: colors.onSurface,
+  },
+  ghostText: {
+    color: colors.onSurfaceVariant,
   },
   disabledText: {
     color: colors.outline,

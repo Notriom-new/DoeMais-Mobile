@@ -40,23 +40,35 @@ Cada módulo e regra foi desenvolvido estritamente seguindo o ciclo:
 ### 2. Autenticação (`src/domain/auth.ts` & `src/screens/LoginScreen.tsx`)
 - ✅ Validação de campos obrigatórios (E-mail e Senha).
 - ✅ Validação de formato de e-mail e tamanho mínimo de senha.
-- ✅ Autenticação unitária com credenciais válidas e mensagem de erro em dados inválidos.
-- ✅ Suporte a biometria simulada e seleção de unidade social.
+- ✅ Autenticação com credenciais válidas e a mesma mensagem de erro para e-mail inexistente e senha errada.
+- ✅ Senhas guardadas com hash SHA-256 + salt por usuário (`expo-crypto`), nunca em texto puro.
+- ✅ Cadastro de voluntários persistido no aparelho; senha mínima de 6 caracteres no cadastro.
+- ✅ "Lembrar nesta unidade" mantém a sessão entre aberturas do app.
+- ✅ Login por biometria real (`expo-local-authentication`) para o último usuário lembrado, quando o aparelho suporta.
+
+> ⚠️ A autenticação é **local/offline** (MVP). Para uso real com vários aparelhos, mova usuários e validação para um backend.
 
 ### 3. Cadastro de Item e Entradas (`src/screens/AddDonationScreen.tsx`)
-- ✅ Cadastro de doações com Nome, Categoria (Alimentos, Higiene, Vestuário, Medicamentos), Quantidade (Stepper touch) e Data de Validade (Controle FIFO).
-- ✅ Validação de campo obrigatório e opção para itens não perecíveis.
+- ✅ Cadastro de doações com Nome, Categoria (Alimentos, Higiene, Vestuário, Medicamentos), Quantidade (stepper ou digitação), Unidade (Unidades, Kg, Litros, Fardos), Origem e Local no galpão.
+- ✅ Validade digitada como **DD/MM/AAAA** (com máscara), validada (datas inexistentes e itens já vencidos são recusados) ou opção "não perecível".
+- ✅ Entradas do mesmo lote (nome + categoria + unidade + validade) somam ao saldo; validades diferentes viram lotes separados (FIFO).
 
 ### 4. Saídas / Distribuição (`src/screens/ExitDonationScreen.tsx`)
-- ✅ Seleção de item com prévia de saldo disponível em depósito.
-- ✅ Controle numérico touch com presets rápidos (1 un, 5 un, 10 un, Tudo).
+- ✅ Itens listados em ordem **FIFO/FEFO** (vence primeiro, sai primeiro); itens zerados não aparecem.
+- ✅ Controle numérico touch com presets rápidos (1, 5, 10, Tudo).
 - ✅ Bloqueio de baixa acima do estoque disponível com feedback em tempo real.
-- ✅ Seleção do motivo da saída (Família direta, Cesta emergencial, Repasse institucional, Descarte).
+- ✅ Motivo da saída (Família direta, Cesta emergencial, Repasse institucional, Descarte) e beneficiário obrigatório (exceto descarte).
 
 ### 5. Inventário Central (`src/screens/InventoryScreen.tsx`)
-- ✅ Bento Grid de métricas em tempo real: Total de unidades, Itens críticos e Itens vencendo em 7 dias.
-- ✅ Filtros horizontais por categoria e busca em tempo real por texto/código de barras.
-- ✅ Badges semânticos de triagem: "Normal", "Estoque Baixo" e "Vencendo".
+- ✅ Bento Grid de métricas: total em estoque, itens críticos, vencendo em 7 dias (e vencidos).
+- ✅ Filtros por categoria e busca por nome/local/origem que ignora acentos e maiúsculas.
+- ✅ Ordenação por validade, nome ou quantidade.
+- ✅ Badges de triagem: "Normal", "Estoque Baixo", "Vencendo", "Vencido" e "Sem estoque".
+
+### 6. Persistência e histórico (`src/context/InventoryContext.tsx`)
+- ✅ Estoque e movimentações salvos no aparelho (`AsyncStorage`) — nada se perde ao fechar o app.
+- ✅ Cada movimentação registra item, quantidade, unidade, motivo, beneficiário, responsável e data/hora (aba Perfil).
+- ✅ Regras de entrada/saída são funções puras (`applyEntry` / `applyExit`) testadas isoladamente.
 
 ---
 
@@ -72,11 +84,14 @@ src/
 │   ├── Header.tsx       # Barra superior com logo DoeMais
 │   └── Input.tsx        # Campo de entrada com rótulo, ícones e validação
 ├── context/
-│   └── InventoryContext.tsx # Estado central de doações e autenticação
+│   ├── AuthContext.tsx      # Sessão, "lembrar nesta unidade" e biometria
+│   └── InventoryContext.tsx # Estoque e movimentações persistidos
 ├── domain/              # Regras de negócio puras (sem dependências visuais)
 │   ├── auth.ts          # Regras e validações de autenticação
 │   ├── auth.test.ts     # Testes TDD de autenticação
-│   ├── inventory.ts     # Funções calculateBalance e checkExpirationAlert
+│   ├── date.ts          # Datas DD/MM/AAAA <-> ISO, máscara e validação
+│   ├── ids.ts           # Geração de IDs únicos
+│   ├── inventory.ts     # Saldo, validade, status, ordenação, applyEntry/applyExit
 │   └── inventory.test.ts # Testes TDD de regras de estoque
 ├── screens/             # Telas do aplicativo
 │   ├── __tests__/       # Suíte de testes dos componentes de tela
@@ -89,6 +104,8 @@ src/
 │   ├── InventoryScreen.tsx
 │   ├── LoginScreen.tsx
 │   └── ProfileScreen.tsx
+├── services/
+│   └── storage.ts       # Persistência local (AsyncStorage)
 ├── theme/               # Tokens de design baseados no DESIGN.md
 │   ├── colors.ts
 │   ├── spacing.ts
@@ -123,6 +140,9 @@ npm run test:watch
 
 # Gerar relatório de cobertura de código
 npm run test:coverage
+
+# Checagem de tipos (TypeScript) + testes — o mesmo que roda no CI
+npm run validate
 ```
 
 ### 3. Iniciar o Aplicativo no Expo
@@ -140,3 +160,11 @@ npx expo start
 
 - **E-mail:** `coordenador@esperancaviva.org` (ou `voluntario@doemais.org`)
 - **Senha:** `doemais2026`
+
+A senha de demonstração vale **apenas** para essas duas contas. Novos voluntários usam a aba "Cadastrar".
+
+---
+
+## 📦 Builds
+
+Os arquivos `.aab`/`.apk` são gerados pelo EAS (`eas build -p android --profile production`) e **não** devem ser versionados — veja `MANUAL_PUBLICACAO_PLAYSTORE.md`.

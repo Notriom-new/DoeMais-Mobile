@@ -4,10 +4,12 @@ import { colors } from '../theme/colors';
 import { borderRadius } from '../theme/spacing';
 import { StockStatus } from '../types/inventory';
 
+export type BadgeVariant = 'normal' | 'low' | 'expiring' | 'expired' | 'neutral' | 'live';
+
 export interface BadgeProps {
   label: string;
   status?: StockStatus;
-  variant?: 'normal' | 'low' | 'expiring' | 'expired' | 'neutral' | 'live';
+  variant?: BadgeVariant;
   style?: ViewStyle;
 }
 
@@ -24,6 +26,7 @@ export const Badge: React.FC<BadgeProps> = ({
     if (status === 'LOW') activeVariant = 'low';
     if (status === 'EXPIRING') activeVariant = 'expiring';
     if (status === 'EXPIRED') activeVariant = 'expired';
+    if (status === 'OUT_OF_STOCK') activeVariant = 'neutral';
   }
 
   const isNormal = activeVariant === 'normal';

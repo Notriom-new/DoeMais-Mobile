@@ -1,33 +1,59 @@
 import React from 'react';
-import { View, Text, StyleSheet, ScrollView, SafeAreaView, TouchableOpacity } from 'react-native';
+import { View, Text, StyleSheet, ScrollView, Alert } from 'react-native';
 import { colors } from '../theme/colors';
 import { spacing, borderRadius } from '../theme/spacing';
 import { Card } from '../components/Card';
 import { Button } from '../components/Button';
-import { useInventory } from '../context/InventoryContext';
+import { UserProfile } from '../types/auth';
+import { StockMovement } from '../types/inventory';
+import { formatDateTimeBR } from '../domain/date';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 
-export const ProfileScreen: React.FC = () => {
-  const { currentUser, logout, movements } = useInventory();
+export interface ProfileScreenProps {
+  user: UserProfile;
+  movements: StockMovement[];
+  onLogout: () => void;
+}
+
+const ROLE_LABELS: Record<UserProfile['role'], string> = {
+  ADMIN: 'Administrador',
+  COORDINATOR: 'Coordenador de Estoque',
+  VOLUNTEER: 'Voluntário Operacional',
+};
+
+const REASON_LABELS: Record<NonNullable<StockMovement['reason']>, string> = {
+  direta: 'Família',
+  cesta: 'Cesta emergencial',
+  repasse: 'Repasse',
+  descarte: 'Descarte',
+  doacao_recebida: 'Doação recebida',
+};
+
+const RECENT_LIMIT = 10;
+
+export const ProfileScreen: React.FC<ProfileScreenProps> = ({ user, movements, onLogout }) => {
+  const confirmLogout = () => {
+    Alert.alert('Encerrar sessão', 'Deseja realmente sair?', [
+      { text: 'Cancelar', style: 'cancel' },
+      { text: 'Sair', style: 'destructive', onPress: onLogout },
+    ]);
+  };
 
   return (
-    <SafeAreaView style={styles.safeArea}>
+    <View style={styles.safeArea}>
       <ScrollView contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
         {/* Profile Header */}
         <Card style={styles.profileCard}>
           <View style={styles.avatarCircle}>
             <MaterialCommunityIcons name="account" size={40} color={colors.primary} />
           </View>
-          <Text style={styles.userName}>{currentUser?.name || 'Voluntário DoeMais'}</Text>
-          <Text style={styles.userRole}>
-            {currentUser?.role === 'COORDINATOR' ? 'Coordenador de Estoque' : 'Voluntário Operacional'}
-          </Text>
+          <Text style={styles.userName}>{user.name}</Text>
+          <Text style={styles.userRole}>{ROLE_LABELS[user.role]}</Text>
+          <Text style={styles.userRole}>{user.email}</Text>
 
           <View style={styles.ongBadge}>
             <MaterialCommunityIcons name="domain" size={16} color={colors.primary} />
-            <Text style={styles.ongBadgeText}>
-              {currentUser?.ongName || 'ONG Esperança Viva — Unidade Central'}
-            </Text>
+            <Text style={styles.ongBadgeText}>{user.ongName}</Text>
           </View>
         </Card>
 
@@ -38,18 +64,15 @@ export const ProfileScreen: React.FC = () => {
             <Text style={styles.infoTitle}>Projeto Integrador 8 — UNIVALI</Text>
           </View>
           <Text style={styles.infoDesc}>
-            Sistema desenvolvido para o ecossistema comunitário de Itajaí/SC com metodologia TDD (Test-Driven Development) rigorosa e arquitetura modular limpa.
+            Sistema desenvolvido para o ecossistema comunitário de Itajaí/SC com metodologia TDD
+            (Test-Driven Development) e arquitetura modular.
           </Text>
           <View style={styles.tagsRow}>
-            <View style={styles.tagItem}>
-              <Text style={styles.tagText}>React Native Expo</Text>
-            </View>
-            <View style={styles.tagItem}>
-              <Text style={styles.tagText}>Jest & RNTL</Text>
-            </View>
-            <View style={styles.tagItem}>
-              <Text style={styles.tagText}>TypeScript Strict</Text>
-            </View>
+            {['React Native Expo', 'Jest & RNTL', 'TypeScript Strict'].map((tag) => (
+              <View key={tag} style={styles.tagItem}>
+                <Text style={styles.tagText}>{tag}</Text>
+              </View>
+            ))}
           </View>
         </Card>
 
@@ -57,47 +80,50 @@ export const ProfileScreen: React.FC = () => {
         <Card style={styles.auditCard}>
           <View style={styles.auditHeader}>
             <MaterialCommunityIcons name="history" size={20} color={colors.onSurface} />
-            <Text style={styles.auditTitle}>Histórico de Ações Recentes</Text>
+            <Text style={styles.auditTitle}>Histórico de Movimentações</Text>
           </View>
 
           {movements.length > 0 ? (
-            movements.slice(0, 5).map((mov) => (
-              <View key={mov.id} style={styles.movementItem}>
-                <View
-                  style={[
-                    styles.movementIconBox,
-                    mov.type === 'ENTRY' ? styles.movEntry : styles.movExit,
-                  ]}
-                >
-                  <MaterialCommunityIcons
-                    name={mov.type === 'ENTRY' ? 'arrow-down-bold' : 'arrow-up-bold'}
-                    size={16}
-                    color={mov.type === 'ENTRY' ? colors.statusNormalText : colors.tertiary}
-                  />
+            movements.slice(0, RECENT_LIMIT).map((mov) => {
+              const isEntry = mov.type === 'ENTRY';
+              const detail = mov.beneficiary || (mov.reason ? REASON_LABELS[mov.reason] : '');
+              return (
+                <View key={mov.id} style={styles.movementItem}>
+                  <View style={[styles.movementIconBox, isEntry ? styles.movEntry : styles.movExit]}>
+                    <MaterialCommunityIcons
+                      name={isEntry ? 'arrow-down-bold' : 'arrow-up-bold'}
+                      size={16}
+                      color={isEntry ? colors.statusNormalText : colors.tertiary}
+                    />
+                  </View>
+                  <View style={styles.movementInfo}>
+                    <Text style={styles.movementItemName}>{mov.itemName}</Text>
+                    <Text style={styles.movementDate}>
+                      {isEntry ? 'Entrada' : 'Saída'} • {mov.quantity} {mov.unit ?? 'un'}
+                      {detail ? ` • ${detail}` : ''}
+                    </Text>
+                    <Text style={styles.movementDate}>
+                      {formatDateTimeBR(mov.timestamp)}
+                      {mov.volunteer ? ` • por ${mov.volunteer}` : ''}
+                    </Text>
+                  </View>
                 </View>
-                <View style={styles.movementInfo}>
-                  <Text style={styles.movementItemName}>{mov.itemName}</Text>
-                  <Text style={styles.movementDate}>
-                    {mov.type === 'ENTRY' ? 'Entrada' : 'Saída'} • {mov.quantity} un • {mov.beneficiary || 'Recebimento'}
-                  </Text>
-                </View>
-              </View>
-            ))
+              );
+            })
           ) : (
-            <Text style={styles.emptyMovements}>Nenhuma movimentação registrada nesta sessão.</Text>
+            <Text style={styles.emptyMovements}>Nenhuma movimentação registrada ainda.</Text>
           )}
         </Card>
 
-        {/* Logout Button */}
         <Button
           title="Encerrar Sessão"
           variant="outline"
-          onPress={logout}
+          onPress={confirmLogout}
           icon={<MaterialCommunityIcons name="logout" size={20} color={colors.onSurface} />}
           style={styles.logoutBtn}
         />
       </ScrollView>
-    </SafeAreaView>
+    </View>
   );
 };
 
