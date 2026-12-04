@@ -21,28 +21,66 @@ exception when others then
   raise notice 'ok - erro esperado: %', expected;
 end $$;
 
--- Segunda ONG para testar isolamento
-insert into public.organizations (id, name) values
-  ('00000000-0000-0000-0000-0000000000b2', 'ONG Outra');
+-- ===== Cadastro: voluntários por convite, ONG nova com CNPJ =====
+select pg_temp.assert(public.is_valid_cnpj('11.222.333/0001-81'), 'CNPJ numérico válido');
+select pg_temp.assert(public.is_valid_cnpj('12.ABC.345/01DE-35'), 'CNPJ alfanumérico (2026) válido');
+select pg_temp.assert(not public.is_valid_cnpj('12.ABC.345/01DE-36'), 'CNPJ com DV errado é recusado');
+select pg_temp.assert(not public.is_valid_cnpj('00.000.000/0000-00'), 'CNPJ repetido é recusado');
+select pg_temp.assert(
+  (select invite_code ~ '^[A-HJKMNP-Z2-9]{6}$' from public.organizations limit 1),
+  'ONG existente ganhou código de convite');
 
--- Cadastros: o trigger cria o perfil; papel enviado pelo cliente é ignorado
-insert into auth.users (id, email, raw_user_meta_data) values
-  ('00000000-0000-0000-0000-00000000000a', 'ana@ong.org', '{"name":"Ana","role":"ADMIN"}'),
-  ('00000000-0000-0000-0000-00000000000b', 'beto@ong.org', '{"name":"Beto"}'),
-  ('00000000-0000-0000-0000-00000000000c', 'caio@outra.org',
-   '{"name":"Caio","org_id":"00000000-0000-0000-0000-0000000000b2"}');
+create temp table seed as select id, invite_code from public.organizations limit 1;
+grant select on seed to anon, authenticated;
+
+-- O papel enviado pelo cliente é ignorado: entra como VOLUNTEER na ONG do convite
+insert into auth.users (id, email, raw_user_meta_data)
+select '00000000-0000-0000-0000-00000000000a', 'ana@ong.org',
+       jsonb_build_object('name', 'Ana', 'role', 'ADMIN', 'invite_code', lower(invite_code))
+  from seed;
+insert into auth.users (id, email, raw_user_meta_data)
+select '00000000-0000-0000-0000-00000000000b', 'beto@ong.org',
+       jsonb_build_object('name', 'Beto', 'invite_code', invite_code)
+  from seed;
 
 select pg_temp.assert(
   (select role from public.profiles where email = 'ana@ong.org') = 'VOLUNTEER',
-  'cadastro sempre cria VOLUNTEER (role do cliente é ignorado)');
+  'cadastro por convite cria VOLUNTEER (role do cliente é ignorado)');
 select pg_temp.assert(
-  (select o.name from public.profiles p join public.organizations o on o.id = p.org_id
-    where p.email = 'ana@ong.org') = 'ONG Esperança Viva — Unidade Central',
-  'sem org_id, usuário vai para a ONG padrão');
+  (select org_id from public.profiles where email = 'ana@ong.org') = (select id from seed),
+  'convite (sem diferenciar maiúsculas) leva à ONG certa');
+
+select pg_temp.expect_error($$ insert into auth.users (email, raw_user_meta_data)
+  values ('x@x.org', '{"name":"X","invite_code":"ZZZZZZ"}') $$, 'Código de convite inválido');
+select pg_temp.expect_error($$ insert into auth.users (email, raw_user_meta_data)
+  values ('x@x.org', '{"name":"X"}') $$, 'Código de convite inválido');
+
+-- Caio cadastra uma ONG nova e vira coordenador
+insert into auth.users (id, email, raw_user_meta_data) values
+  ('00000000-0000-0000-0000-00000000000c', 'caio@outra.org',
+   '{"name":"Caio","organization":{"cnpj":"12.ABC.345/01DE-35","name":"ONG Outra",
+     "legal_name":"Associação Outra","phone":"(47) 99999-8888","city":"Itajaí","state":"sc",
+     "cep":"88301-000","email":" Contato@Outra.org "}}');
+
 select pg_temp.assert(
-  (select org_id from public.profiles where email = 'caio@outra.org')
-    = '00000000-0000-0000-0000-0000000000b2',
-  'org_id do cadastro é respeitado');
+  (select role from public.profiles where email = 'caio@outra.org') = 'COORDINATOR',
+  'quem cadastra a ONG vira COORDINATOR');
+select pg_temp.assert(
+  (select cnpj = '12ABC34501DE35' and state = 'SC' and phone = '47999998888' and cep = '88301000'
+          and email = 'contato@outra.org' and not verified and created_by is not null
+     from public.organizations where name = 'ONG Outra'),
+  'dados da ONG gravados normalizados e pendentes de verificação');
+
+select pg_temp.expect_error($$ insert into auth.users (email, raw_user_meta_data)
+  values ('d@d.org', '{"name":"D","organization":{"cnpj":"12ABC34501DE35","name":"Dup",
+     "legal_name":"Dup","phone":"4799999888","city":"X","state":"SC"}}') $$, 'Já existe uma ONG');
+select pg_temp.expect_error($$ insert into auth.users (email, raw_user_meta_data)
+  values ('d@d.org', '{"name":"D","organization":{"cnpj":"11222333000100","name":"Inv",
+     "legal_name":"Inv","phone":"4799999888","city":"X","state":"SC"}}') $$, 'CNPJ inválido');
+select pg_temp.expect_error($$ insert into auth.users (email, raw_user_meta_data)
+  values ('d@d.org', '{"name":"D","organization":{"cnpj":"11222333000181","name":"Inc",
+     "legal_name":"","phone":"1","city":"X","state":"ZZ"}}') $$, 'Dados da ONG incompletos');
+select pg_temp.assert((select count(*) from public.organizations) = 2, 'cadastros recusados não criam ONG');
 
 -- ===== Como Ana (authenticated) =====
 set role authenticated;
@@ -117,12 +155,45 @@ select pg_temp.assert((select count(*) from public.movements) = 0, 'outra ONG n�
 select pg_temp.expect_error(format($$ select public.register_exit(%L, 1, 'descarte') $$,
   (select (j->'item'->>'id')::uuid from r)), 'Item não encontrado');
 
--- ===== Anônimo: só lista ONGs =====
+-- Caio só enxerga a própria ONG e, como coordenador, pode trocar o convite
+select pg_temp.assert(
+  (select count(*) = 1 and min(name) = 'ONG Outra' from public.organizations),
+  'membro vê só a própria ONG');
+create temp table codes as select invite_code as old from public.organizations;
+select pg_temp.assert(
+  (select public.regenerate_invite_code() <> old from codes), 'coordenação gera novo convite');
+select pg_temp.assert(
+  (select public.find_org_by_invite(old) is null from codes), 'convite antigo deixa de valer');
+
+-- Foto: entra com o item e não vaza para outra ONG
+create temp table img as
+  select public.register_entry('Cesta', 'Alimentos', 2, 'Unidades', null, true, null, null,
+                               'data:image/jpeg;base64,AAAA') as j;
+select pg_temp.assert((select j->'item'->>'image' from img) = 'data:image/jpeg;base64,AAAA',
+  'entrada grava a foto do item');
+select pg_temp.assert(
+  (select (public.set_item_image((select (j->'item'->>'id')::uuid from img), null))->>'image' is null),
+  'foto pode ser removida');
+
+-- ===== Como Beto (voluntário): não troca convite nem foto de outra ONG =====
+select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-00000000000b', false);
+select pg_temp.expect_error($$ select public.regenerate_invite_code() $$, 'Só a coordenação');
+select pg_temp.expect_error(format($$ select public.set_item_image(%L, 'x') $$,
+  (select (j->'item'->>'id')::uuid from img)), 'Item não encontrado');
+
+-- ===== Anônimo: só consulta convite e disponibilidade de CNPJ =====
 reset role;
 set role anon;
-select pg_temp.assert((select count(*) from public.organizations) = 2, 'anônimo lista ONGs (tela de cadastro)');
+select pg_temp.assert(
+  (select public.find_org_by_invite(lower(invite_code))->>'name' from seed)
+    = 'ONG Esperança Viva — Unidade Central',
+  'anônimo confere o nome da ONG pelo convite');
+select pg_temp.assert(not public.cnpj_available('12.ABC.345/01DE-35'), 'CNPJ já usado aparece indisponível');
+select pg_temp.assert(public.cnpj_available('11.222.333/0001-81'), 'CNPJ livre aparece disponível');
+select pg_temp.expect_error($$ select count(*) from public.organizations $$, 'permission denied');
 select pg_temp.assert((select count(*) from public.items) = 0, 'anônimo não vê itens (RLS)');
 select pg_temp.expect_error($$ select public.register_entry('X', 'Higiene', 1, 'Kg') $$, 'permission denied');
+select pg_temp.expect_error($$ select public.regenerate_invite_code() $$, 'permission denied');
 
 reset role;
 \echo 'TODOS OS TESTES DO BANCO PASSARAM'

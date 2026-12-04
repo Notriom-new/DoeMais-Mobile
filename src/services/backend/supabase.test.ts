@@ -164,23 +164,134 @@ describe('Supabase — autenticação', () => {
     );
   });
 
-  it('cadastro com confirmação de e-mail ativa não abre sessão', async () => {
+  it('cadastro de voluntário confere o convite e não abre sessão sem confirmar e-mail', async () => {
     const { client, raw } = fakeClient();
+    raw.rpc.mockResolvedValue({ data: { id: 'org1', name: 'ONG', city: null, state: null }, error: null });
     raw.auth.signUp.mockResolvedValue({ data: { user: { id: 'u2' }, session: null }, error: null });
 
     const result = await createSupabaseAuth(client).signUp({
       name: ' Maria ',
       email: 'maria@ong.org',
       password: 'segredo1',
-      orgId: 'org1',
+      inviteCode: 'espv-26',
     });
 
+    expect(raw.rpc).toHaveBeenCalledWith('find_org_by_invite', { p_code: 'ESPV26' });
     expect(result).toEqual({ user: null, needsEmailConfirmation: true });
     expect(raw.auth.signUp).toHaveBeenCalledWith({
       email: 'maria@ong.org',
       password: 'segredo1',
-      options: { data: { name: 'Maria', org_id: 'org1' } },
+      options: { data: { name: 'Maria', invite_code: 'ESPV26' } },
     });
+  });
+
+  it('recusa convite inexistente sem criar a conta', async () => {
+    const { client, raw } = fakeClient();
+    raw.rpc.mockResolvedValue({ data: null, error: null });
+    await expect(
+      createSupabaseAuth(client).signUp({
+        name: 'Maria',
+        email: 'maria@ong.org',
+        password: 'segredo1',
+        inviteCode: 'ZZZZZZ',
+      })
+    ).rejects.toThrow('Código de convite não encontrado');
+    expect(raw.auth.signUp).not.toHaveBeenCalled();
+  });
+
+  it('cadastro de ONG envia os dados limpos para o banco criar ONG e coordenação', async () => {
+    const { client, raw } = fakeClient();
+    raw.rpc.mockResolvedValue({ data: true, error: null }); // CNPJ disponível
+    raw.auth.signUp.mockResolvedValue({ data: { user: { id: 'u1' }, session: {} }, error: null });
+
+    const result = await createSupabaseAuth(client).signUpOrganization({
+      organization: {
+        cnpj: '12.abc.345/01de-35',
+        name: ' Abrigo ',
+        legalName: 'Associação Abrigo',
+        phone: '(47) 99999-8888',
+        email: '',
+        cep: '88301-000',
+        city: 'Itajaí',
+        state: 'sc',
+      },
+      responsible: { name: 'Ana', email: 'Ana@Ong.org', password: 'segredo1' },
+    });
+
+    expect(raw.rpc).toHaveBeenCalledWith('cnpj_available', { p_cnpj: '12ABC34501DE35' });
+    expect(raw.auth.signUp).toHaveBeenCalledWith({
+      email: 'ana@ong.org',
+      password: 'segredo1',
+      options: {
+        data: {
+          name: 'Ana',
+          organization: {
+            cnpj: '12ABC34501DE35',
+            name: 'Abrigo',
+            legal_name: 'Associação Abrigo',
+            phone: '47999998888',
+            email: null,
+            cep: '88301000',
+            city: 'Itajaí',
+            state: 'SC',
+            address: null,
+          },
+        },
+      },
+    });
+    expect(result.user?.ongName).toBe('ONG Esperança Viva');
+  });
+
+  it('não cadastra ONG com CNPJ já usado', async () => {
+    const { client, raw } = fakeClient();
+    raw.rpc.mockResolvedValue({ data: false, error: null });
+    await expect(
+      createSupabaseAuth(client).signUpOrganization({
+        organization: {
+          cnpj: '11222333000181',
+          name: 'Abrigo',
+          legalName: 'Associação Abrigo',
+          phone: '4799999888',
+          city: 'Itajaí',
+          state: 'SC',
+        },
+        responsible: { name: 'Ana', email: 'ana@ong.org', password: 'segredo1' },
+      })
+    ).rejects.toThrow('Já existe uma ONG cadastrada com este CNPJ.');
+    expect(raw.auth.signUp).not.toHaveBeenCalled();
+  });
+
+  it('sem internet, abre com o perfil salvo do último login', async () => {
+    const { client, raw, query } = fakeClient();
+    await createSupabaseAuth(client).signIn('ana@ong.org', 'segredo1'); // grava o perfil
+
+    raw.auth.getSession.mockResolvedValue({ data: { session: { user: { id: 'u1' } } } });
+    query.single.mockResolvedValue({ data: null, error: { message: 'TypeError: Network request failed' } });
+    const restored = await createSupabaseAuth(client).restoreSession();
+    expect(restored).toEqual(expect.objectContaining({ id: 'u1', ongName: 'ONG Esperança Viva' }));
+
+    // erro que não é de rede (ex.: perfil apagado): volta para o login
+    query.single.mockResolvedValue({ data: null, error: { message: 'JSON object requested, multiple (or no) rows returned' } });
+    expect(await createSupabaseAuth(client).restoreSession()).toBeNull();
+  });
+
+  it('avisa quando o servidor encerra a sessão', () => {
+    let listener: (event: string) => void = () => {};
+    const unsubscribe = jest.fn();
+    const { client } = fakeClient();
+    (client.auth as unknown as { onAuthStateChange: unknown }).onAuthStateChange = (cb: typeof listener) => {
+      listener = cb;
+      return { data: { subscription: { unsubscribe } } };
+    };
+    const onEnded = jest.fn();
+    const stop = createSupabaseAuth(client).onSessionEnded(onEnded);
+
+    listener('TOKEN_REFRESHED');
+    expect(onEnded).not.toHaveBeenCalled();
+    listener('SIGNED_OUT');
+    expect(onEnded).toHaveBeenCalledTimes(1);
+    stop();
+    expect(unsubscribe).toHaveBeenCalled();
   });
 
   it('redefine a senha com o código recebido por e-mail', async () => {

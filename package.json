@@ -14,9 +14,11 @@
     "typecheck": "tsc --noEmit",
     "validate": "npm run typecheck && npm test",
     "logo": "node scripts/build-logo.js assets",
-    "test:db": "sh supabase/tests/run.sh"
+    "test:db": "sh supabase/tests/run.sh",
+    "illustrations": "node scripts/build-illustrations.js assets/items"
   },
   "dependencies": {
+    "@expo/metro-runtime": "~4.0.1",
     "@expo/vector-icons": "^14.0.4",
     "@react-native-async-storage/async-storage": "1.23.1",
     "@supabase/supabase-js": "^2.120.0",
@@ -25,12 +27,16 @@
     "expo-crypto": "~14.0.2",
     "expo-font": "~13.0.4",
     "expo-haptics": "~14.0.1",
+    "expo-image-manipulator": "~13.0.6",
+    "expo-image-picker": "~16.0.6",
     "expo-local-authentication": "~15.0.2",
     "expo-status-bar": "~2.0.1",
     "react": "18.3.1",
+    "react-dom": "18.3.1",
     "react-native": "0.76.7",
     "react-native-safe-area-context": "4.12.0",
-    "react-native-url-polyfill": "^4.0.0"
+    "react-native-url-polyfill": "^4.0.0",
+    "react-native-web": "~0.19.13"
   },
   "devDependencies": {
     "@babel/core": "^7.25.2",

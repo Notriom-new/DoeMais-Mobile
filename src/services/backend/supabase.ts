@@ -7,7 +7,7 @@ import 'react-native-url-polyfill/auto';
 import { AppState } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
-import { UserProfile } from '../../types/auth';
+import { Organization, UserProfile } from '../../types/auth';
 import {
   DonationCategory,
   DonationItem,
@@ -20,6 +20,13 @@ import {
   validateLoginForm,
   validateRegisterForm,
 } from '../../domain/auth';
+import {
+  cleanOrganizationForm,
+  normalizeCnpj,
+  normalizeInviteCode,
+  validateOrganizationForm,
+} from '../../domain/organization';
+import { readJSON, removeKey, STORAGE_KEYS, writeJSON } from '../storage';
 import { AuthBackend, Backend, InventoryBackend } from './types';
 
 // ---------------------------------------------------------------------------
@@ -37,6 +44,7 @@ export interface ItemRow {
   location: string | null;
   source: string | null;
   notes: string | null;
+  image?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -72,6 +80,7 @@ export function itemFromRow(r: ItemRow): DonationItem {
     location: opt(r.location),
     source: opt(r.source),
     notes: opt(r.notes),
+    image: opt(r.image),
     createdAt: r.created_at,
     updatedAt: r.updated_at,
   };
@@ -113,6 +122,10 @@ const ERROR_TRANSLATIONS: [RegExp, string][] = [
     'Muitas tentativas seguidas. Aguarde um minuto e tente de novo.'],
   [/token has expired or is invalid|otp.*(expired|invalid)/i, 'Código inválido ou expirado.'],
   [/jwt expired|refresh token/i, 'Sua sessão expirou. Entre novamente.'],
+  [/código de convite inválido/i, 'Código de convite não encontrado. Confira com a coordenação da ONG.'],
+  [/database error saving new user/i,
+    'Não foi possível concluir o cadastro. Confira o código de convite ou os dados da ONG.'],
+  [/organizations_cnpj_key|já existe uma ong/i, 'Já existe uma ONG cadastrada com este CNPJ.'],
 ];
 
 export function toFriendlyError(err: unknown): Error {
@@ -176,6 +189,41 @@ interface ProfileRow {
   organizations: { name: string } | null;
 }
 
+const isNetworkError = (err: unknown) =>
+  /sem conexão|network|fetch/i.test((err as Error)?.message ?? '');
+
+interface OrganizationRow {
+  id: string;
+  name: string;
+  cnpj: string | null;
+  legal_name: string | null;
+  phone: string | null;
+  email: string | null;
+  cep: string | null;
+  city: string | null;
+  state: string | null;
+  address: string | null;
+  invite_code: string | null;
+  verified: boolean | null;
+}
+
+export function organizationFromRow(r: OrganizationRow): Organization {
+  return {
+    id: r.id,
+    name: r.name,
+    cnpj: opt(r.cnpj),
+    legalName: opt(r.legal_name),
+    phone: opt(r.phone),
+    email: opt(r.email),
+    cep: opt(r.cep),
+    city: opt(r.city),
+    state: opt(r.state),
+    address: opt(r.address),
+    inviteCode: opt(r.invite_code),
+    verified: Boolean(r.verified),
+  };
+}
+
 async function fetchProfile(client: SupabaseClient, userId: string): Promise<UserProfile> {
   const row = unwrap(
     await client
@@ -185,7 +233,7 @@ async function fetchProfile(client: SupabaseClient, userId: string): Promise<Use
       .single()
   ) as unknown as ProfileRow;
 
-  return {
+  const profile: UserProfile = {
     id: row.id,
     name: row.name,
     email: row.email,
@@ -193,9 +241,43 @@ async function fetchProfile(client: SupabaseClient, userId: string): Promise<Use
     ongId: row.org_id,
     ongName: row.organizations?.name ?? 'ONG',
   };
+  await writeJSON(STORAGE_KEYS.profileCache, profile);
+  return profile;
 }
 
 export function createSupabaseAuth(client: SupabaseClient): AuthBackend {
+  const createAccount = async (email: string, password: string, metadata: object) => {
+    const data = unwrap(
+      await client.auth.signUp({
+        email: email.trim().toLowerCase(),
+        password,
+        options: { data: metadata },
+      })
+    );
+    // Com confirmação de e-mail ligada no projeto, ainda não há sessão.
+    if (!data.session || !data.user) {
+      return { user: null, needsEmailConfirmation: true };
+    }
+    return { user: await fetchProfile(client, data.user.id), needsEmailConfirmation: false };
+  };
+
+  const findOrganizationByInvite: AuthBackend['findOrganizationByInvite'] = async (code) => {
+    const normalized = normalizeInviteCode(code);
+    if (!normalized) return null;
+    const data = unwrap(await client.rpc('find_org_by_invite', { p_code: normalized })) as {
+      id: string;
+      name: string;
+      city: string | null;
+      state: string | null;
+    } | null;
+    return data
+      ? { id: data.id, name: data.name, city: opt(data.city), state: opt(data.state) }
+      : null;
+  };
+
+  const isCnpjAvailable: AuthBackend['isCnpjAvailable'] = async (cnpj) =>
+    Boolean(unwrap(await client.rpc('cnpj_available', { p_cnpj: normalizeCnpj(cnpj) })));
+
   return {
     mode: 'supabase',
     supportsPasswordReset: true,
@@ -203,10 +285,14 @@ export function createSupabaseAuth(client: SupabaseClient): AuthBackend {
     async restoreSession() {
       const { data } = await client.auth.getSession();
       if (!data.session) return null;
+      const userId = data.session.user.id;
       try {
-        return await fetchProfile(client, data.session.user.id);
-      } catch {
-        return null; // sem rede: volta para o login
+        return await fetchProfile(client, userId);
+      } catch (err) {
+        // Sem internet: abre com o perfil do último login (o estoque vem do cache).
+        if (!isNetworkError(err)) return null;
+        const cached = await readJSON<UserProfile>(STORAGE_KEYS.profileCache);
+        return cached?.id === userId ? cached : null;
       }
     },
 
@@ -221,32 +307,68 @@ export function createSupabaseAuth(client: SupabaseClient): AuthBackend {
       return fetchProfile(client, data.user!.id);
     },
 
-    async signUp({ name, email, password, orgId }) {
+    async signUp({ name, email, password, inviteCode }) {
       const validation = validateRegisterForm(name, email, password);
       if (!validation.isValid) {
         const { errors } = validation;
         throw new Error(errors.name || errors.email || errors.password);
       }
-      const data = unwrap(
-        await client.auth.signUp({
-          email: email.trim().toLowerCase(),
-          password,
-          options: { data: { name: name.trim(), org_id: orgId } },
-        })
-      );
-      // Com confirmação de e-mail ligada no projeto, ainda não há sessão.
-      if (!data.session || !data.user) {
-        return { user: null, needsEmailConfirmation: true };
+      const code = normalizeInviteCode(inviteCode);
+      // O banco recusa convite inválido, mas sem mensagem legível: conferimos antes.
+      if (!(await findOrganizationByInvite(code))) {
+        throw new Error('Código de convite não encontrado. Confira com a coordenação da ONG.');
       }
-      return { user: await fetchProfile(client, data.user.id), needsEmailConfirmation: false };
+      return createAccount(email, password, { name: name.trim(), invite_code: code });
+    },
+
+    async signUpOrganization({ organization, responsible }) {
+      const orgValidation = validateOrganizationForm(organization);
+      if (!orgValidation.isValid) {
+        throw new Error(Object.values(orgValidation.errors)[0] ?? 'Dados da ONG inválidos.');
+      }
+      const account = validateRegisterForm(responsible.name, responsible.email, responsible.password);
+      if (!account.isValid) {
+        const { errors } = account;
+        throw new Error(errors.name || errors.email || errors.password);
+      }
+      const org = cleanOrganizationForm(organization);
+      if (!(await isCnpjAvailable(org.cnpj))) {
+        throw new Error('Já existe uma ONG cadastrada com este CNPJ.');
+      }
+      // O banco (trigger handle_new_user) cria a ONG e o perfil de coordenação juntos.
+      return createAccount(responsible.email, responsible.password, {
+        name: responsible.name.trim(),
+        organization: {
+          cnpj: org.cnpj,
+          name: org.name,
+          legal_name: org.legalName,
+          phone: org.phone,
+          email: org.email ?? null,
+          cep: org.cep ?? null,
+          city: org.city,
+          state: org.state,
+          address: org.address ?? null,
+        },
+      });
     },
 
     async signOut() {
+      await removeKey(STORAGE_KEYS.profileCache);
       await client.auth.signOut();
     },
 
-    async listOrganizations() {
-      return unwrap(await client.from('organizations').select('id, name').order('name')) ?? [];
+    findOrganizationByInvite,
+    isCnpjAvailable,
+
+    async getOrganization(user) {
+      const row = unwrap(
+        await client.from('organizations').select('*').eq('id', user.ongId).single()
+      ) as unknown as OrganizationRow;
+      return organizationFromRow(row);
+    },
+
+    async regenerateInviteCode() {
+      return unwrap(await client.rpc('regenerate_invite_code')) as string;
     },
 
     async requestPasswordReset(email) {
@@ -268,6 +390,17 @@ export function createSupabaseAuth(client: SupabaseClient): AuthBackend {
       );
       unwrap(await client.auth.updateUser({ password: newPassword }));
       return fetchProfile(client, data.user!.id);
+    },
+
+    async resendConfirmation(email) {
+      unwrap(await client.auth.resend({ type: 'signup', email: email.trim().toLowerCase() }));
+    },
+
+    onSessionEnded(callback) {
+      const { data } = client.auth.onAuthStateChange((event) => {
+        if (event === 'SIGNED_OUT') callback();
+      });
+      return () => data.subscription.unsubscribe();
     },
   };
 }
@@ -321,6 +454,7 @@ export function createSupabaseInventory(client: SupabaseClient): InventoryBacken
           p_is_non_perishable: Boolean(data.isNonPerishable),
           p_location: data.location ?? null,
           p_source: data.source ?? null,
+          p_image: data.image ?? null,
         })
       ) as RpcOperation;
       return { item: itemFromRow(result.item), movement: movementFromRow(result.movement) };
@@ -348,6 +482,13 @@ export function createSupabaseInventory(client: SupabaseClient): InventoryBacken
         itemDeleted: result.item_deleted,
         movement: movementFromRow(result.movement),
       };
+    },
+
+    async setItemImage(_user, itemId, image) {
+      const row = unwrap(
+        await client.rpc('set_item_image', { p_item_id: itemId, p_image: image })
+      ) as ItemRow;
+      return itemFromRow(row);
     },
 
     subscribe(user, onRemoteChange) {

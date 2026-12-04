@@ -20,22 +20,38 @@ import {
   validateRegisterForm,
   MIN_REGISTER_PASSWORD_LENGTH,
 } from '../domain/auth';
-import { Organization, SignUpResult } from '../types/auth';
-import { SignUpInput } from '../services/backend/types';
+import { OrganizationPreview, SignUpResult } from '../types/auth';
+import { OrganizationSignUpInput, SignUpInput } from '../services/backend/types';
+import { normalizeInviteCode, isValidInviteCodeFormat, INVITE_CODE_LENGTH } from '../domain/organization';
+import { CnpjLookup } from '../services/cnpjLookup';
+import { OrganizationSignUpForm } from './OrganizationSignUpForm';
 
 export interface LoginScreenProps {
   /** Autentica; rejeita com Error amigável em caso de falha. */
   onSignIn: (email: string, password: string, rememberMe: boolean) => Promise<unknown>;
+  /** Cadastro de voluntário com código de convite da ONG. */
   onSignUp: (input: SignUpInput, rememberMe: boolean) => Promise<SignUpResult>;
-  organizations?: Organization[];
+  /** Mostra o nome da ONG enquanto o voluntário digita o convite. */
+  onFindOrganization?: (code: string) => Promise<OrganizationPreview | null>;
+  /** Cadastro de uma nova ONG (com CNPJ). Sem esta prop, só existe o cadastro de voluntário. */
+  onSignUpOrganization?: (input: OrganizationSignUpInput, rememberMe: boolean) => Promise<SignUpResult>;
+  onCheckCnpj?: (cnpj: string) => Promise<boolean>;
+  onLookupCnpj?: CnpjLookup;
   /** Presentes apenas quando o servidor suporta recuperação de senha. */
   onRequestPasswordReset?: (email: string) => Promise<void>;
   onConfirmPasswordReset?: (email: string, code: string, newPassword: string) => Promise<unknown>;
+  /** Reenvia o e-mail de confirmação de cadastro (com servidor). */
+  onResendConfirmation?: (email: string) => Promise<void>;
+  /** Aviso exibido ao abrir (ex.: sessão expirada). */
+  notice?: string | null;
   /** Modo demonstração (sem servidor): exibe as credenciais de teste. */
   demoMode?: boolean;
 }
 
 type Mode = 'login' | 'register' | 'forgot' | 'reset';
+type RegisterKind = 'volunteer' | 'organization';
+
+const NEEDS_CONFIRMATION = /confirme seu e-mail/i;
 
 /** Após este número de senhas erradas seguidas, o login fica bloqueado por alguns segundos. */
 export const MAX_LOGIN_ATTEMPTS = 5;
@@ -46,6 +62,7 @@ interface FormErrors {
   email?: string;
   password?: string;
   code?: string;
+  invite?: string;
   general?: string;
 }
 
@@ -56,7 +73,7 @@ const TITLES: Record<Mode, { title: string; subtitle: string }> = {
   },
   register: {
     title: 'Criar nova conta',
-    subtitle: 'Cadastre-se como voluntário(a) e participe da gestão de doações.',
+    subtitle: 'Entre na equipe de uma ONG com o código de convite, ou cadastre a sua ONG.',
   },
   forgot: {
     title: 'Recuperar senha',
@@ -71,28 +88,55 @@ const TITLES: Record<Mode, { title: string; subtitle: string }> = {
 export const LoginScreen: React.FC<LoginScreenProps> = ({
   onSignIn,
   onSignUp,
-  organizations = [],
+  onFindOrganization,
+  onSignUpOrganization,
+  onCheckCnpj,
+  onLookupCnpj,
   onRequestPasswordReset,
   onConfirmPasswordReset,
+  onResendConfirmation,
+  notice = null,
   demoMode = false,
 }) => {
   const [mode, setMode] = useState<Mode>('login');
+  const [registerKind, setRegisterKind] = useState<RegisterKind>('volunteer');
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [code, setCode] = useState('');
-  const [orgId, setOrgId] = useState<string | undefined>(undefined);
+  const [invite, setInvite] = useState('');
+  const [inviteOrg, setInviteOrg] = useState<OrganizationPreview | null>(null);
+  const [checkingInvite, setCheckingInvite] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   const [rememberMe, setRememberMe] = useState(true);
   const [loading, setLoading] = useState(false);
   const [errors, setErrors] = useState<FormErrors>({});
-  const [info, setInfo] = useState<string | null>(null);
+  const [info, setInfo] = useState<string | null>(notice);
+  const [needsConfirmation, setNeedsConfirmation] = useState(false);
 
   const [failedAttempts, setFailedAttempts] = useState(0);
   const [lockedUntil, setLockedUntil] = useState<number | null>(null);
   const [now, setNow] = useState(Date.now());
 
-  const selectedOrg = organizations.find((o) => o.id === orgId) ?? organizations[0];
+  // Ao completar os 6 caracteres do convite, mostra de qual ONG ele é.
+  useEffect(() => {
+    setInviteOrg(null);
+    if (!onFindOrganization || !isValidInviteCodeFormat(invite)) return;
+    let cancelled = false;
+    setCheckingInvite(true);
+    onFindOrganization(invite)
+      .then((org) => {
+        if (cancelled) return;
+        setInviteOrg(org);
+        if (!org) setErrors((prev) => ({ ...prev, invite: 'Código não encontrado. Confira com a coordenação.' }));
+      })
+      .catch(() => undefined)
+      .finally(() => !cancelled && setCheckingInvite(false));
+    return () => {
+      cancelled = true;
+    };
+  }, [invite, onFindOrganization]);
+
   const lockSecondsLeft = lockedUntil ? Math.max(0, Math.ceil((lockedUntil - now) / 1000)) : 0;
   const isLocked = lockSecondsLeft > 0;
 
@@ -114,6 +158,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
     setMode(next);
     setErrors({});
     setInfo(null);
+    setNeedsConfirmation(false);
     setPassword('');
     setCode('');
   };
@@ -137,6 +182,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
     if (isLocked) return;
     setErrors({});
     setInfo(null);
+    setNeedsConfirmation(false);
     const validation = validateLoginForm(email, password);
     if (!validation.isValid) {
       setErrors(validation.errors);
@@ -146,6 +192,13 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
       try {
         await onSignIn(email, password, rememberMe);
       } catch (err) {
+        const message = (err as Error).message || '';
+        if (NEEDS_CONFIRMATION.test(message)) {
+          // Senha certa, e-mail ainda não confirmado: não conta como tentativa errada.
+          setNeedsConfirmation(true);
+          setErrors({ general: message });
+          return;
+        }
         const attempts = failedAttempts + 1;
         setFailedAttempts(attempts);
         if (attempts >= MAX_LOGIN_ATTEMPTS) {
@@ -166,28 +219,54 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
     setErrors({});
     setInfo(null);
     const validation = validateRegisterForm(name, email, password);
-    if (!validation.isValid) {
-      setErrors(validation.errors);
+    const nextErrors: FormErrors = { ...validation.errors };
+    if (!isValidInviteCodeFormat(invite)) {
+      nextErrors.invite = `Digite o código de ${INVITE_CODE_LENGTH} caracteres que a ONG enviou.`;
+    }
+    if (Object.keys(nextErrors).length > 0) {
+      setErrors(nextErrors);
       return;
     }
     return run(async () => {
       try {
         const result = await onSignUp(
-          { name, email, password, orgId: selectedOrg?.id },
+          { name, email, password, inviteCode: normalizeInviteCode(invite) },
           rememberMe
         );
-        if (result.needsEmailConfirmation) {
-          switchMode('login');
-          setInfo(
-            `Conta criada! Enviamos um link de confirmação para ${email.trim()}. ` +
-              'Confirme o e-mail e depois entre aqui.'
-          );
-        }
+        if (result.needsEmailConfirmation) afterConfirmationNeeded(email);
       } catch (err) {
         setErrors({ general: (err as Error).message || 'Erro ao cadastrar conta.' });
       }
     });
   };
+
+  const afterConfirmationNeeded = (address: string) => {
+    switchMode('login');
+    setEmail(address.trim());
+    setInfo(
+      `Conta criada! Enviamos um link de confirmação para ${address.trim()}. ` +
+        'Confirme o e-mail e depois entre aqui.'
+    );
+  };
+
+  const handleOrganizationSignUp = async (input: OrganizationSignUpInput) => {
+    if (!onSignUpOrganization) return;
+    const result = await onSignUpOrganization(input, rememberMe);
+    if (result.needsEmailConfirmation) afterConfirmationNeeded(input.responsible.email);
+  };
+
+  const handleResend = () =>
+    onResendConfirmation &&
+    run(async () => {
+      try {
+        await onResendConfirmation(email);
+        setNeedsConfirmation(false);
+        setErrors({});
+        setInfo(`Enviamos um novo link de confirmação para ${email.trim()}.`);
+      } catch (err) {
+        setErrors({ general: (err as Error).message });
+      }
+    });
 
   const handleForgot = () => {
     if (!onRequestPasswordReset) return;
@@ -225,6 +304,8 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
       }
     });
   };
+
+  const showOrgForm = mode === 'register' && registerKind === 'organization' && Boolean(onSignUpOrganization);
 
   const submit = { login: handleLogin, register: handleRegister, forgot: handleForgot, reset: handleReset }[mode];
   const submitTitle = {
@@ -299,43 +380,89 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
               </View>
             )}
 
-            {/* ONG (no cadastro, escolhível quando há mais de uma) */}
-            {mode === 'register' && organizations.length > 0 && (
-              <View style={styles.orgBox}>
-                <Text style={styles.label}>Entidade / Unidade Social</Text>
-                {organizations.map((org) => {
-                  const selected = org.id === selectedOrg?.id;
+            {needsConfirmation && onResendConfirmation && (
+              <TouchableOpacity
+                onPress={handleResend}
+                style={styles.resendLink}
+                testID="resend-confirmation"
+                accessibilityRole="button"
+              >
+                <MaterialCommunityIcons name="email-sync-outline" size={18} color={colors.primary} />
+                <Text style={styles.link}>Reenviar e-mail de confirmação</Text>
+              </TouchableOpacity>
+            )}
+
+            {/* Cadastro: voluntário (convite) ou ONG (CNPJ) */}
+            {mode === 'register' && onSignUpOrganization && (
+              <View style={styles.kindRow} accessibilityRole="radiogroup">
+                {(
+                  [
+                    { key: 'volunteer', label: 'Sou voluntário(a)', icon: 'account-heart-outline' },
+                    { key: 'organization', label: 'Sou uma ONG', icon: 'domain' },
+                  ] as const
+                ).map((k) => {
+                  const selected = registerKind === k.key;
                   return (
                     <TouchableOpacity
-                      key={org.id}
-                      onPress={() => setOrgId(org.id)}
-                      disabled={organizations.length === 1}
+                      key={k.key}
+                      onPress={() => {
+                        setRegisterKind(k.key);
+                        setErrors({});
+                      }}
                       accessibilityRole="radio"
                       accessibilityState={{ selected }}
-                      style={[styles.orgOption, selected && styles.orgOptionSelected]}
+                      testID={`register-kind-${k.key}`}
+                      style={[styles.kindOption, selected && styles.kindOptionSelected]}
                     >
                       <MaterialCommunityIcons
-                        name="domain"
-                        size={20}
+                        name={k.icon}
+                        size={22}
                         color={selected ? colors.primary : colors.onSurfaceVariant}
                       />
-                      <Text style={styles.orgText} numberOfLines={1}>
-                        {org.name}
+                      <Text style={[styles.kindText, selected && styles.kindTextSelected]}>
+                        {k.label}
                       </Text>
-                      {organizations.length > 1 && (
-                        <MaterialCommunityIcons
-                          name={selected ? 'radiobox-marked' : 'radiobox-blank'}
-                          size={20}
-                          color={selected ? colors.primaryContainer : colors.outline}
-                        />
-                      )}
                     </TouchableOpacity>
                   );
                 })}
               </View>
             )}
 
-            {mode === 'register' && (
+            {showOrgForm && (
+              <OrganizationSignUpForm
+                onSubmit={handleOrganizationSignUp}
+                onCheckCnpj={onCheckCnpj ?? (async () => true)}
+                onLookupCnpj={onLookupCnpj}
+              />
+            )}
+
+            {mode === 'register' && !showOrgForm && (
+              <Input
+                label="Código de convite da ONG"
+                required
+                placeholder="Ex.: ESPV26"
+                value={invite}
+                onChangeText={(t) => {
+                  setInvite(normalizeInviteCode(t));
+                  clearError('invite');
+                }}
+                error={errors.invite}
+                helperText={
+                  checkingInvite
+                    ? 'Conferindo código...'
+                    : inviteOrg
+                      ? `✓ ${inviteOrg.name}${inviteOrg.city ? ` — ${inviteOrg.city}/${inviteOrg.state}` : ''}`
+                      : 'Peça o código à coordenação da ONG (aparece no perfil dela no app).'
+                }
+                autoCapitalize="characters"
+                autoCorrect={false}
+                maxLength={INVITE_CODE_LENGTH}
+                testID="invite-code"
+                leftIcon={<MaterialCommunityIcons name="ticket-confirmation-outline" size={20} color={colors.onSurfaceVariant} />}
+              />
+            )}
+
+            {mode === 'register' && !showOrgForm && (
               <Input
                 label="Nome Completo"
                 placeholder="Ex.: Maria Oliveira"
@@ -351,7 +478,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
               />
             )}
 
-            {mode !== 'reset' && (
+            {mode !== 'reset' && !showOrgForm && (
               <Input
                 label="E-mail de Acesso"
                 placeholder="coordenador@esperancaviva.org"
@@ -387,7 +514,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
               />
             )}
 
-            {mode !== 'forgot' && (
+            {mode !== 'forgot' && !showOrgForm && (
               <Input
                 label={mode === 'reset' ? 'Nova senha' : 'Senha'}
                 placeholder="••••••••••••"
@@ -436,21 +563,23 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
               </View>
             )}
 
-            <Button
-              title={submitTitle}
-              onPress={() => submit()}
-              loading={loading}
-              disabled={mode === 'login' && isLocked}
-              testID="login-submit"
-              icon={
-                <MaterialCommunityIcons
-                  name={mode === 'login' ? 'arrow-right' : 'check-circle-outline'}
-                  size={20}
-                  color={colors.onPrimary}
-                />
-              }
-              style={styles.submitBtn}
-            />
+            {!showOrgForm && (
+              <Button
+                title={submitTitle}
+                onPress={() => submit()}
+                loading={loading}
+                disabled={mode === 'login' && isLocked}
+                testID="login-submit"
+                icon={
+                  <MaterialCommunityIcons
+                    name={mode === 'login' ? 'arrow-right' : 'check-circle-outline'}
+                    size={20}
+                    color={colors.onPrimary}
+                  />
+                }
+                style={styles.submitBtn}
+              />
+            )}
 
             {(mode === 'forgot' || mode === 'reset') && (
               <Button
@@ -605,34 +734,42 @@ const styles = StyleSheet.create({
     fontSize: 13,
     color: colors.error,
   },
-  orgBox: {
-    marginBottom: spacing.sm,
-  },
-  label: {
-    fontSize: 13,
-    fontWeight: '600',
-    color: colors.onSurface,
-    marginBottom: 6,
-  },
-  orgOption: {
+  resendLink: {
     flexDirection: 'row',
     alignItems: 'center',
-    minHeight: 48,
+    gap: 6,
+    minHeight: 44,
+    marginTop: -spacing.xs,
+    marginBottom: spacing.xs,
+  },
+  kindRow: {
+    flexDirection: 'row',
+    gap: spacing.sm,
+    marginBottom: spacing.md,
+  },
+  kindOption: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 4,
+    minHeight: 64,
+    paddingVertical: spacing.sm,
     backgroundColor: colors.surfaceContainerLow,
     borderRadius: borderRadius.md,
-    paddingHorizontal: spacing.md,
-    marginBottom: 6,
     borderWidth: 1.5,
     borderColor: 'transparent',
-    gap: 8,
   },
-  orgOptionSelected: {
+  kindOptionSelected: {
     borderColor: colors.primaryContainer,
+    backgroundColor: 'rgba(16, 185, 129, 0.08)',
   },
-  orgText: {
-    flex: 1,
-    fontSize: 14,
-    color: colors.onSurface,
+  kindText: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: colors.onSurfaceVariant,
+  },
+  kindTextSelected: {
+    color: colors.primary,
   },
   rowBetween: {
     flexDirection: 'row',

@@ -157,11 +157,24 @@ export function validateRegisterForm(
 /**
  * Registro de novo voluntário/usuário no aplicativo
  */
+export interface RegisterOptions {
+  ongId?: string;
+  ongName?: string;
+  role?: UserProfile['role'];
+}
+
+/** Só verifica se o e-mail já tem conta (para validar antes de criar a ONG). */
+export async function isEmailRegistered(email: string): Promise<boolean> {
+  const cleanEmail = email.trim().toLowerCase();
+  const users = await loadUsers();
+  return users.some((u) => u.email.toLowerCase() === cleanEmail);
+}
+
 export async function registerUser(
   name: string,
   email: string,
   password: string,
-  ongName: string = DEFAULT_ONG_NAME
+  { ongId = 'ong-1', ongName = DEFAULT_ONG_NAME, role = 'VOLUNTEER' }: RegisterOptions = {}
 ): Promise<UserProfile> {
   const validation = validateRegisterForm(name, email, password);
   if (!validation.isValid) {
@@ -181,8 +194,8 @@ export async function registerUser(
     id: createId('usr'),
     name: name.trim(),
     email: cleanEmail,
-    role: 'VOLUNTEER',
-    ongId: 'ong-1',
+    role,
+    ongId,
     ongName,
     salt,
     passwordHash: await hashPassword(password.trim(), salt),

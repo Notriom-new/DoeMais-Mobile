@@ -45,9 +45,17 @@ Cada módulo e regra foi desenvolvido estritamente seguindo o ciclo:
 - ✅ Senhas guardadas com hash SHA-256 + salt por usuário (`expo-crypto`), nunca em texto puro.
 - ✅ Cadastro de voluntários persistido no aparelho; senha mínima de 6 caracteres no cadastro.
 - ✅ "Lembrar nesta unidade" mantém a sessão entre aberturas do app; desmarcado, a sessão acaba ao fechar.
-- ✅ **Bloqueio por biometria**: sessão lembrada + biometria cadastrada no aparelho ⇒ o app pede digital/rosto ao abrir (`UnlockScreen`), com opção "Usar outra conta".
+- ✅ **Biometria opcional**: depois do login (com "lembrar" ligado) o app pergunta se quer entrar com digital/rosto; a escolha pode ser mudada no Perfil. Ativada, o app pede a biometria ao abrir e ao voltar depois de **5 minutos** em segundo plano (`UnlockScreen`, com "Usar outra conta").
 - ✅ Após 5 tentativas erradas o login fica bloqueado por 30 s.
-- ✅ Com Supabase: cadastro escolhendo a ONG, confirmação de e-mail e **recuperação de senha por código** (6 dígitos enviado por e-mail).
+- ✅ Com Supabase: confirmação de e-mail com botão **"Reenviar e-mail de confirmação"**, **recuperação de senha por código** (6 dígitos por e-mail), aviso "Sua sessão expirou" quando o servidor encerra a sessão, e **abertura sem internet** usando o perfil salvo no último login.
+
+### 2.1 Cadastro de ONG com CNPJ e convite de voluntários (`src/domain/organization.ts`)
+- ✅ Na aba "Cadastrar", a pessoa escolhe **"Sou uma ONG"** ou **"Sou voluntário(a)"**.
+- ✅ **ONG** (2 passos): CNPJ com máscara e validação dos dígitos verificadores — inclusive o **CNPJ alfanumérico** (formato que a Receita adota a partir de 2026) —, nome, razão social, telefone, e-mail, CEP, cidade/UF e endereço; depois os dados do responsável e a declaração de que representa a ONG. O responsável entra como **coordenação**.
+- ✅ Botão "Preencher com os dados da Receita" consulta a [BrasilAPI](https://brasilapi.com.br) e completa o formulário (avisa se o CNPJ não está ATIVO). CNPJ já cadastrado é recusado.
+- ✅ ONG nova fica **"Em verificação"** (`verified = false`) até um administrador conferir os dados.
+- ✅ Cada ONG tem um **código de convite** de 6 caracteres (no Perfil, com botões "Compartilhar" e "Gerar novo"). **Voluntários** se cadastram digitando o código; o app mostra o nome da ONG antes de concluir. A lista pública de ONGs deixou de existir.
+- ✅ Cada ONG tem seu próprio estoque (no modo demonstração também).
 
 > A autenticação funciona em dois modos — veja [Modos de operação](#-modos-de-operação).
 
@@ -55,6 +63,7 @@ Cada módulo e regra foi desenvolvido estritamente seguindo o ciclo:
 - ✅ Cadastro de doações com Nome, Categoria (Alimentos, Higiene, Vestuário, Medicamentos), Quantidade (stepper ou digitação), Unidade (Unidades, Kg, Litros, Fardos), Origem e Local no galpão.
 - ✅ Validade digitada como **DD/MM/AAAA** (com máscara), validada (datas inexistentes e itens já vencidos são recusados) ou opção "não perecível".
 - ✅ Entradas do mesmo lote (nome + categoria + unidade + validade) somam ao saldo; validades diferentes viram lotes separados (FIFO).
+- ✅ **Foto do item** opcional (câmera ou galeria), recortada e reduzida para 320 px. Sem foto, o app mostra uma ilustração da categoria; os itens de demonstração já vêm ilustrados (`assets/items/`, gerados por `npm run illustrations`).
 
 ### 4. Saídas / Distribuição (`src/screens/ExitDonationScreen.tsx`)
 - ✅ Itens listados em ordem **FIFO/FEFO** (vence primeiro, sai primeiro); itens zerados não aparecem.
@@ -67,6 +76,9 @@ Cada módulo e regra foi desenvolvido estritamente seguindo o ciclo:
 - ✅ Filtros por categoria e busca por nome/local/origem que ignora acentos e maiúsculas.
 - ✅ Ordenação por validade, nome ou quantidade.
 - ✅ Badges de triagem: "Normal", "Estoque Baixo", "Vencendo", "Vencido" e "Sem estoque".
+- ✅ Tocar nos quadros "Estoque baixo" / "Vencendo" filtra a lista (o chip "Filtro: …" limpa).
+- ✅ Tocar num item abre a **ficha** (`ItemDetailSheet`): foto, saldo, detalhes, últimas movimentações e atalhos "Registrar saída" (já com o item escolhido) e "Nova entrada" (já preenchida).
+- ✅ Alvos de toque de pelo menos 44 px; a barra de abas some com o teclado aberto.
 
 ### 6. Persistência e histórico (`src/context/InventoryContext.tsx`)
 - ✅ Estoque e movimentações salvos no aparelho (`AsyncStorage`) — nada se perde ao fechar o app.
@@ -95,16 +107,19 @@ O app escolhe o backend sozinho (`src/services/backend/index.ts`):
 
 ### Configurar o Supabase (uma vez)
 1. Crie um projeto em [supabase.com](https://supabase.com).
-2. Rode a migração `supabase/migrations/20261204000000_init.sql` — cole no **SQL Editor** ou use `supabase db push` com a CLI. Ela cria tabelas, políticas RLS por ONG, as funções de estoque e uma ONG inicial.
+2. Rode as migrações **em ordem** — cole no **SQL Editor** ou use `supabase db push` com a CLI:
+   - `supabase/migrations/20261204000000_init.sql`: tabelas, políticas RLS por ONG, funções de estoque e uma ONG inicial;
+   - `supabase/migrations/20261205000000_ong_cnpj_convites.sql`: CNPJ e dados da ONG, códigos de convite, cadastro de ONG pelo app, fotos dos itens. Também tira a leitura anônima da tabela `organizations` (voluntários entram por convite).
+   - Veja o código de convite da ONG inicial com `select name, invite_code from public.organizations;`.
 3. Copie `.env.example` para `.env` e preencha URL e *anon key* (Project Settings → API). Reinicie o `expo start`.
 4. **Recuperação de senha por código:** em Authentication → Email Templates → *Reset Password*, inclua `{{ .Token }}` no corpo do e-mail (ex.: `Seu código: {{ .Token }}`). Sem isso o e-mail só traz um link, que o app não usa.
-5. Cadastre mais ONGs na tabela `organizations` se precisar.
-6. Todo cadastro novo entra como `VOLUNTEER`. Para promover alguém: `update public.profiles set role = 'COORDINATOR' where email = '...';`
+5. ONGs se cadastram pelo próprio app (com CNPJ) e entram com `verified = false`. Depois de conferir: `update public.organizations set verified = true where cnpj = '...';`
+6. Quem cadastra a ONG vira `COORDINATOR`; quem entra por convite vira `VOLUNTEER`. Para promover alguém: `update public.profiles set role = 'COORDINATOR' where email = '...';`
 7. Opcional: em Authentication → Providers → Email, ligue/desligue "Confirm email" (o app trata os dois casos).
 
 **Segurança:** o cliente não escreve direto nas tabelas. Toda alteração de saldo passa pelas funções `register_entry`, `register_exit` e `undo_movement` (SECURITY DEFINER, com trava de linha), que validam ONG, saldo e regras de estorno. A *anon key* é pública por design.
 
-> Limitação atual: no modo Supabase, registrar entradas/saídas exige conexão (não há fila de envio offline).
+> Limitações atuais: no modo Supabase, registrar entradas/saídas exige conexão (não há fila de envio offline). As fotos dos itens ficam no próprio registro (data URI, ~20–40 KB); para muitas fotos, vale migrar para o Supabase Storage. A consulta automática de CNPJ ainda não cobre o formato alfanumérico.
 
 ---
 
@@ -112,7 +127,9 @@ O app escolhe o backend sozinho (`src/services/backend/index.ts`):
 
 ```text
 assets/                  # Ícone, splash e logo (gerados por scripts/build-logo.js)
+└── items/               # Ilustrações dos itens/categorias (scripts/build-illustrations.js)
 scripts/build-logo.js    # Gera os PNGs/SVGs do logo (npm run logo)
+scripts/build-illustrations.js # Gera as ilustrações (npm run illustrations)
 supabase/
 ├── migrations/          # Esquema, RLS e funções de estoque (rodar no projeto Supabase)
 └── tests/               # Testes do banco em Postgres via Docker (npm run test:db)
@@ -126,6 +143,9 @@ src/
 │   ├── ConfirmDialog.tsx # Diálogo de confirmação (variante destrutiva)
 │   ├── Header.tsx       # Barra superior com logo DoeMais
 │   ├── Input.tsx        # Campo de entrada com rótulo, ícones e validação
+│   ├── ItemDetailSheet.tsx # Ficha do item (foto, saldo, movimentações, atalhos)
+│   ├── ItemImage.tsx    # Foto do item ou ilustração da categoria
+│   ├── OrganizationCard.tsx # Dados da ONG e código de convite (Perfil)
 │   └── Snackbar.tsx     # Aviso inferior com ação "Desfazer"
 ├── context/
 │   ├── AuthContext.tsx      # Sessão, "lembrar", bloqueio por biometria, recuperação de senha
@@ -136,17 +156,21 @@ src/
 │   ├── date.ts          # Datas DD/MM/AAAA <-> ISO, máscara e validação
 │   ├── ids.ts           # Geração de IDs únicos
 │   ├── inventory.ts     # Saldo, validade, status, ordenação, entrada/saída/estorno, confirmações
+│   ├── organization.ts  # CNPJ (inclusive alfanumérico), máscaras, formulário da ONG, convites
 │   └── *.test.ts        # Testes TDD das regras
 ├── screens/             # Telas do aplicativo (+ __tests__/)
 │   ├── AddDonationScreen.tsx
 │   ├── ExitDonationScreen.tsx
 │   ├── InventoryScreen.tsx
-│   ├── LoginScreen.tsx  # Entrar, cadastrar, recuperar senha
+│   ├── LoginScreen.tsx  # Entrar, cadastrar (voluntário por convite ou ONG), recuperar senha
+│   ├── OrganizationSignUpForm.tsx # Cadastro da ONG em 2 passos
 │   ├── ProfileScreen.tsx # Perfil e histórico com "Desfazer"
 │   └── UnlockScreen.tsx  # Desbloqueio por biometria
 ├── services/
 │   ├── backend/         # Backend plugável: local.ts (offline) e supabase.ts, escolhido em index.ts
+│   ├── cnpjLookup.ts    # Consulta de CNPJ na BrasilAPI
 │   ├── haptics.ts       # Vibração de feedback
+│   ├── photo.ts         # Foto do item (câmera/galeria, recorte e compressão)
 │   └── storage.ts       # Persistência local (AsyncStorage)
 ├── theme/               # Tokens de design baseados no DESIGN.md
 └── types/               # Tipagens e interfaces TypeScript
@@ -194,7 +218,7 @@ npm start
 # ou
 npx expo start
 ```
-- Pressione `w` no terminal para abrir no navegador web.
+- Pressione `w` no terminal (ou rode `npm run web`) para abrir no navegador.
 - Pressione `a` para rodar no emulador Android ou leia o QR Code com o aplicativo Expo Go no celular.
 
 ---
@@ -204,7 +228,7 @@ npx expo start
 - **E-mail:** `coordenador@esperancaviva.org` (ou `voluntario@doemais.org`)
 - **Senha:** `doemais2026`
 
-A senha de demonstração vale **apenas** para essas duas contas e **só no modo demonstração**. Novos voluntários usam a aba "Cadastrar". No modo Supabase, crie as contas pelo próprio app.
+A senha de demonstração vale **apenas** para essas duas contas e **só no modo demonstração**. Novos voluntários usam a aba "Cadastrar" com o código de convite **`ESPV26`** (ONG Esperança Viva, CNPJ de teste `11.222.333/0001-81`). Para testar o cadastro de uma ONG, use um CNPJ válido ainda livre, ex.: `12.ABC.345/01DE-35`. No modo Supabase, crie as contas pelo próprio app.
 
 ---
 

@@ -280,6 +280,8 @@ export function applyEntry(
     item = {
       ...existing,
       quantity: calculateBalance(existing.quantity, data.quantity, 'ENTRY'),
+      // Foto nova só preenche lote que ainda não tinha imagem.
+      image: existing.image ?? data.image,
       updatedAt: timestamp,
     };
     nextItems = [...items];

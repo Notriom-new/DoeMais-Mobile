@@ -1,5 +1,6 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import { View, Text, StyleSheet, ScrollView, TouchableOpacity } from 'react-native';
+import { ItemImage } from '../components/ItemImage';
 import { colors } from '../theme/colors';
 import { spacing, borderRadius } from '../theme/spacing';
 import { Button } from '../components/Button';
@@ -17,6 +18,8 @@ export interface ExitDonationScreenProps {
   /** Pode ser assíncrono: o botão mostra carregamento até concluir. */
   onConfirmExit: (movement: NewExitInput) => Promise<void> | void;
   onCancel?: () => void;
+  /** Item já selecionado ao abrir (ex.: vindo da ficha do item). */
+  initialItemId?: string;
 }
 
 type IconName = React.ComponentProps<typeof MaterialCommunityIcons>['name'];
@@ -52,6 +55,7 @@ export const ExitDonationScreen: React.FC<ExitDonationScreenProps> = ({
   items,
   onConfirmExit,
   onCancel,
+  initialItemId,
 }) => {
   // Apenas itens com saldo, em ordem FIFO (vence primeiro, sai primeiro).
   const availableItems = useMemo(
@@ -60,8 +64,9 @@ export const ExitDonationScreen: React.FC<ExitDonationScreenProps> = ({
   );
 
   const [selectedItemId, setSelectedItemId] = useState<string | undefined>(
-    availableItems[0]?.id
+    initialItemId ?? availableItems[0]?.id
   );
+  const chipsRef = useRef<ScrollView>(null);
   const [quantity, setQuantity] = useState<number>(1);
   const [reason, setReason] = useState<ExitReason>('direta');
   const [beneficiary, setBeneficiary] = useState('');
@@ -148,6 +153,8 @@ export const ExitDonationScreen: React.FC<ExitDonationScreenProps> = ({
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
         keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="on-drag"
+        automaticallyAdjustKeyboardInsets
       >
         {/* Contextual Header */}
         <View style={styles.headerTitleBox}>
@@ -183,13 +190,7 @@ export const ExitDonationScreen: React.FC<ExitDonationScreenProps> = ({
 
           {selectedItem ? (
             <View style={styles.itemPreviewBox}>
-              <View style={styles.itemPreviewIcon}>
-                <MaterialCommunityIcons
-                  name="package-variant-closed"
-                  size={24}
-                  color={colors.primary}
-                />
-              </View>
+              <ItemImage item={selectedItem} size={48} style={styles.itemPreviewImage} />
               <View style={styles.itemPreviewTextCol}>
                 <Text style={styles.itemPreviewTitle} numberOfLines={1}>
                   {selectedItem.name}
@@ -208,9 +209,11 @@ export const ExitDonationScreen: React.FC<ExitDonationScreenProps> = ({
 
           {availableItems.length > 1 && (
             <ScrollView
+              ref={chipsRef}
               horizontal
               showsHorizontalScrollIndicator={false}
               style={styles.itemListScroll}
+              contentContainerStyle={styles.itemListContent}
               keyboardShouldPersistTaps="handled"
             >
               {availableItems.map((it) => {
@@ -224,16 +227,31 @@ export const ExitDonationScreen: React.FC<ExitDonationScreenProps> = ({
                       setQuantity(1);
                       setErrorMsg(null);
                     }}
+                    onLayout={
+                      isSelected && initialItemId === it.id
+                        ? (e) => chipsRef.current?.scrollTo({ x: Math.max(0, e.nativeEvent.layout.x - 16), animated: false })
+                        : undefined
+                    }
                     accessibilityRole="radio"
                     accessibilityState={{ selected: isSelected }}
+                    accessibilityLabel={`${it.name}, ${it.quantity} ${it.unit}`}
                     style={[styles.itemChip, isSelected && styles.itemChipSelected]}
                   >
-                    <Text
-                      style={[styles.itemChipText, isSelected && styles.itemChipTextSelected]}
-                      numberOfLines={1}
-                    >
-                      {it.name}
-                    </Text>
+                    <ItemImage item={it} size={28} radius={8} />
+                    <View style={styles.itemChipTextCol}>
+                      <Text
+                        style={[styles.itemChipText, isSelected && styles.itemChipTextSelected]}
+                        numberOfLines={1}
+                      >
+                        {it.name}
+                      </Text>
+                      <Text style={styles.itemChipSub} numberOfLines={1}>
+                        {it.quantity} {it.unit.toLowerCase()}
+                        {it.expirationDate && !it.isNonPerishable
+                          ? ` · val. ${formatDateBR(it.expirationDate).slice(0, 5)}`
+                          : ''}
+                      </Text>
+                    </View>
                   </TouchableOpacity>
                 );
               })}
@@ -293,21 +311,44 @@ export const ExitDonationScreen: React.FC<ExitDonationScreenProps> = ({
           </View>
 
           <View style={styles.presetsRow}>
-            {[1, 5, 10].map((preset) => (
-              <TouchableOpacity
-                key={preset}
-                style={[styles.presetBtn, preset > maxStock && styles.presetBtnDisabled]}
-                disabled={preset > maxStock}
-                onPress={() => changeQuantity(preset)}
-              >
-                <Text style={styles.presetBtnText}>{preset}</Text>
-              </TouchableOpacity>
-            ))}
+            {[1, 5, 10].map((preset) => {
+              const active = quantity === preset && preset !== maxStock;
+              return (
+                <TouchableOpacity
+                  key={preset}
+                  style={[
+                    styles.presetBtn,
+                    active && styles.presetBtnActive,
+                    preset > maxStock && styles.presetBtnDisabled,
+                  ]}
+                  disabled={preset > maxStock}
+                  onPress={() => changeQuantity(preset)}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: active, disabled: preset > maxStock }}
+                >
+                  <Text style={[styles.presetBtnText, active && styles.presetBtnActiveText]}>{preset}</Text>
+                </TouchableOpacity>
+              );
+            })}
             <TouchableOpacity
-              style={[styles.presetBtn, styles.presetBtnHighlight]}
+              style={[
+                styles.presetBtn,
+                styles.presetBtnHighlight,
+                quantity === maxStock && maxStock > 0 && styles.presetBtnActive,
+              ]}
               onPress={() => changeQuantity(maxStock)}
+              accessibilityRole="button"
+              accessibilityState={{ selected: quantity === maxStock }}
             >
-              <Text style={[styles.presetBtnText, styles.presetBtnHighlightText]}>Tudo</Text>
+              <Text
+                style={[
+                  styles.presetBtnText,
+                  styles.presetBtnHighlightText,
+                  quantity === maxStock && maxStock > 0 && styles.presetBtnActiveText,
+                ]}
+              >
+                Tudo
+              </Text>
             </TouchableOpacity>
           </View>
 
@@ -500,14 +541,18 @@ const styles = StyleSheet.create({
     borderRadius: borderRadius.md,
     padding: spacing.sm,
   },
-  itemPreviewIcon: {
-    width: 40,
-    height: 40,
-    borderRadius: borderRadius.default,
-    backgroundColor: colors.surfaceContainerHighest,
-    alignItems: 'center',
-    justifyContent: 'center',
+  itemPreviewImage: {
     marginRight: 10,
+  },
+  itemListContent: {
+    gap: 8,
+  },
+  itemChipTextCol: {
+    maxWidth: 150,
+  },
+  itemChipSub: {
+    fontSize: 10,
+    color: colors.onSurfaceVariant,
   },
   itemPreviewTextCol: {
     flex: 1,
@@ -531,12 +576,16 @@ const styles = StyleSheet.create({
     marginTop: spacing.sm,
   },
   itemChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    minHeight: 44,
     backgroundColor: colors.surfaceContainerLow,
-    paddingHorizontal: 12,
+    paddingLeft: 6,
+    paddingRight: 12,
     paddingVertical: 6,
-    borderRadius: borderRadius.full,
-    marginRight: 8,
-    borderWidth: 1,
+    borderRadius: borderRadius.md,
+    borderWidth: 1.5,
     borderColor: 'transparent',
   },
   itemChipSelected: {
@@ -637,10 +686,21 @@ const styles = StyleSheet.create({
   },
   presetBtn: {
     flex: 1,
+    minHeight: 44,
     backgroundColor: colors.surfaceContainerLow,
     borderRadius: borderRadius.default,
-    paddingVertical: 8,
     alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 1.5,
+    borderColor: 'transparent',
+  },
+  presetBtnActive: {
+    borderColor: colors.primaryContainer,
+    backgroundColor: 'rgba(16, 185, 129, 0.15)',
+  },
+  presetBtnActiveText: {
+    color: colors.primary,
+    fontWeight: '700',
   },
   presetBtnHighlight: {
     backgroundColor: 'rgba(16, 185, 129, 0.15)',

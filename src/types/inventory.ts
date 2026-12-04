@@ -28,6 +28,11 @@ export interface DonationItem {
   location?: string;
   source?: string;
   notes?: string;
+  /**
+   * Imagem do item: "demo:<nome>" (ilustração do app), "data:image/jpeg;base64,..."
+   * (foto tirada no aparelho, já reduzida) ou URL.
+   */
+  image?: string;
   createdAt: string;
   updatedAt: string;
 }

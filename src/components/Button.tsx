@@ -1,4 +1,4 @@
-import React, { useRef } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   Animated,
   Pressable,
@@ -27,8 +27,24 @@ export interface ButtonProps {
   accessibilityHint?: string;
 }
 
-const AnimatedPressable = Animated.createAnimatedComponent(Pressable);
+/** Propriedades de posicionamento: ficam no contêiner externo (área de toque). */
+const OUTER_KEYS = /^(margin|alignSelf|flex|position|top|left|right|bottom|zIndex|width|minWidth|maxWidth)/;
 
+function splitStyle(style: StyleProp<ViewStyle>): [ViewStyle, ViewStyle] {
+  const flat = (StyleSheet.flatten(style) ?? {}) as Record<string, unknown>;
+  const outer: Record<string, unknown> = {};
+  const inner: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(flat)) {
+    (OUTER_KEYS.test(key) ? outer : inner)[key] = value;
+  }
+  return [outer as ViewStyle, inner as ViewStyle];
+}
+
+/**
+ * Botão padrão. A animação de "afundar" fica num Animated.View interno:
+ * Animated + Pressable com estilo em função não aplica o estilo (o botão
+ * ficava sem fundo, invisível — texto branco sobre branco).
+ */
 export const Button: React.FC<ButtonProps> = ({
   title,
   onPress,
@@ -47,59 +63,71 @@ export const Button: React.FC<ButtonProps> = ({
   const isOutline = variant === 'outline';
   const isGhost = variant === 'ghost';
   const inactive = disabled || loading;
+  const [outerStyle, innerStyle] = splitStyle(style);
 
-  // Leve "afundar" ao tocar: confirma visualmente o toque.
   const scale = useRef(new Animated.Value(1)).current;
+  const [pressed, setPressed] = useState(false);
   const animateTo = (toValue: number) =>
     Animated.spring(scale, { toValue, useNativeDriver: true, speed: 40, bounciness: 6 }).start();
 
   return (
-    <AnimatedPressable
+    <Pressable
       onPress={onPress}
-      onPressIn={() => animateTo(0.97)}
-      onPressOut={() => animateTo(1)}
+      onPressIn={() => {
+        setPressed(true);
+        animateTo(0.97);
+      }}
+      onPressOut={() => {
+        setPressed(false);
+        animateTo(1);
+      }}
       disabled={inactive}
       testID={testID}
       accessibilityRole="button"
       accessibilityLabel={title}
       accessibilityHint={accessibilityHint}
       accessibilityState={{ disabled: inactive, busy: loading }}
-      style={({ pressed }: { pressed: boolean }) => [
-        styles.buttonBase,
-        isPrimary && styles.primaryButton,
-        isSecondary && styles.secondaryButton,
-        isOutline && styles.outlineButton,
-        disabled && styles.disabledButton,
-        style,
-        pressed && !inactive && styles.pressed,
-        { transform: [{ scale }] },
-      ]}
+      style={outerStyle}
     >
-      {loading ? (
-        <ActivityIndicator
-          color={isPrimary ? colors.onPrimary : colors.primary}
-          testID={testID ? `${testID}-loading` : undefined}
-        />
-      ) : (
-        <View style={styles.contentRow}>
-          {icon && iconPosition === 'left' && <View style={styles.iconLeft}>{icon}</View>}
-          <Text
-            style={[
-              styles.textBase,
-              isPrimary && styles.primaryText,
-              isSecondary && styles.secondaryText,
-              isOutline && styles.outlineText,
-              isGhost && styles.ghostText,
-              disabled && styles.disabledText,
-              textStyle,
-            ]}
-          >
-            {title}
-          </Text>
-          {icon && iconPosition === 'right' && <View style={styles.iconRight}>{icon}</View>}
-        </View>
-      )}
-    </AnimatedPressable>
+      <Animated.View
+        style={[
+          styles.buttonBase,
+          isPrimary && styles.primaryButton,
+          isSecondary && styles.secondaryButton,
+          isOutline && styles.outlineButton,
+          disabled && styles.disabledButton,
+          innerStyle,
+          pressed && !inactive && styles.pressed,
+          { transform: [{ scale }] },
+        ]}
+      >
+        {loading ? (
+          <ActivityIndicator
+            color={isPrimary ? colors.onPrimary : colors.primary}
+            testID={testID ? `${testID}-loading` : undefined}
+          />
+        ) : (
+          <View style={styles.contentRow}>
+            {icon && iconPosition === 'left' && <View style={styles.iconLeft}>{icon}</View>}
+            <Text
+              numberOfLines={1}
+              style={[
+                styles.textBase,
+                isPrimary && styles.primaryText,
+                isSecondary && styles.secondaryText,
+                isOutline && styles.outlineText,
+                isGhost && styles.ghostText,
+                disabled && styles.disabledText,
+                textStyle,
+              ]}
+            >
+              {title}
+            </Text>
+            {icon && iconPosition === 'right' && <View style={styles.iconRight}>{icon}</View>}
+          </View>
+        )}
+      </Animated.View>
+    </Pressable>
   );
 };
 

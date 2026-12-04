@@ -1,5 +1,13 @@
 import React, { useState } from 'react';
-import { View, Text, StyleSheet, ScrollView, TouchableOpacity, TextInput } from 'react-native';
+import {
+  View,
+  Text,
+  StyleSheet,
+  ScrollView,
+  TouchableOpacity,
+  TextInput,
+  ActivityIndicator,
+} from 'react-native';
 import { colors } from '../theme/colors';
 import { spacing, borderRadius } from '../theme/spacing';
 import { Button } from '../components/Button';
@@ -14,12 +22,18 @@ import {
 import { DonationFormErrors, validateDonationForm } from '../domain/inventory';
 import { maskDateBR } from '../domain/date';
 import { haptics } from '../services/haptics';
+import { PhotoSource } from '../services/photo';
+import { ItemImage } from '../components/ItemImage';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 
 export interface AddDonationScreenProps {
   /** Pode ser assíncrono: o botão mostra carregamento até concluir. */
   onAddDonation: (item: NewDonationInput) => Promise<void> | void;
   onCancel?: () => void;
+  /** Pré-preenche o formulário (ex.: "Nova entrada" a partir de um item existente). */
+  initialValues?: Partial<NewDonationInput>;
+  /** Tira/escolhe a foto do item. Sem esta prop, o formulário não oferece foto. */
+  onPickPhoto?: (source: PhotoSource) => Promise<string | null>;
 }
 
 type IconName = React.ComponentProps<typeof MaterialCommunityIcons>['name'];
@@ -34,17 +48,37 @@ const CATEGORIES: { label: DonationCategory; icon: IconName; desc: string }[] = 
 export const AddDonationScreen: React.FC<AddDonationScreenProps> = ({
   onAddDonation,
   onCancel,
+  initialValues,
+  onPickPhoto,
 }) => {
-  const [name, setName] = useState('');
-  const [category, setCategory] = useState<DonationCategory>('Alimentos');
+  const [name, setName] = useState(initialValues?.name ?? '');
+  const [category, setCategory] = useState<DonationCategory>(initialValues?.category ?? 'Alimentos');
   const [quantity, setQuantity] = useState('10');
-  const [unit, setUnit] = useState<DonationUnit>('Unidades');
+  const [unit, setUnit] = useState<DonationUnit>(initialValues?.unit ?? 'Unidades');
+  // A validade não é copiada: doação nova costuma ser de outro lote (outra validade).
   const [expirationDate, setExpirationDate] = useState('');
-  const [isNonPerishable, setIsNonPerishable] = useState(false);
+  const [isNonPerishable, setIsNonPerishable] = useState(Boolean(initialValues?.isNonPerishable));
   const [source, setSource] = useState('');
-  const [location, setLocation] = useState('');
+  const [location, setLocation] = useState(initialValues?.location ?? '');
+  const [image, setImage] = useState<string | undefined>(initialValues?.image);
+  const [photoBusy, setPhotoBusy] = useState(false);
+  const [photoError, setPhotoError] = useState<string | null>(null);
   const [errors, setErrors] = useState<DonationFormErrors>({});
   const [submitting, setSubmitting] = useState(false);
+
+  const pickPhoto = async (from: PhotoSource) => {
+    if (!onPickPhoto || photoBusy) return;
+    setPhotoBusy(true);
+    setPhotoError(null);
+    try {
+      const picked = await onPickPhoto(from);
+      if (picked) setImage(picked);
+    } catch (err) {
+      setPhotoError((err as Error).message || 'Não foi possível obter a foto.');
+    } finally {
+      setPhotoBusy(false);
+    }
+  };
 
   const numericQty = parseInt(quantity, 10) || 0;
 
@@ -82,6 +116,7 @@ export const AddDonationScreen: React.FC<AddDonationScreenProps> = ({
         isNonPerishable,
         source: source.trim() || undefined,
         location: location.trim() || undefined,
+        image,
       });
     } finally {
       setSubmitting(false);
@@ -94,6 +129,8 @@ export const AddDonationScreen: React.FC<AddDonationScreenProps> = ({
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
         keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="on-drag"
+        automaticallyAdjustKeyboardInsets
       >
         {/* Header Title Section */}
         <View style={styles.headerTitleBox}>
@@ -128,6 +165,47 @@ export const AddDonationScreen: React.FC<AddDonationScreenProps> = ({
               />
             }
           />
+
+          {/* Foto (opcional) */}
+          {onPickPhoto && (
+            <View style={styles.photoRow}>
+              <View>
+                <ItemImage item={{ name: name || 'item', category, image }} size={64} testID="entry-photo-preview" />
+                {photoBusy && (
+                  <View style={styles.photoBusy}>
+                    <ActivityIndicator color={colors.onPrimary} />
+                  </View>
+                )}
+              </View>
+              <View style={styles.photoActions}>
+                <Text style={styles.sectionLabel}>Foto do item</Text>
+                <Text style={styles.photoHint}>
+                  {image ? 'Foto adicionada.' : 'Opcional — ajuda a achar o item no galpão.'}
+                </Text>
+                <View style={styles.photoBtnRow}>
+                  <TouchableOpacity style={styles.photoBtn} onPress={() => pickPhoto('camera')} testID="entry-photo-camera">
+                    <MaterialCommunityIcons name="camera-outline" size={18} color={colors.primary} />
+                    <Text style={styles.photoBtnText}>Câmera</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity style={styles.photoBtn} onPress={() => pickPhoto('library')} testID="entry-photo-library">
+                    <MaterialCommunityIcons name="image-outline" size={18} color={colors.primary} />
+                    <Text style={styles.photoBtnText}>Galeria</Text>
+                  </TouchableOpacity>
+                  {image && (
+                    <TouchableOpacity
+                      style={styles.photoBtn}
+                      onPress={() => setImage(undefined)}
+                      accessibilityLabel="Remover foto"
+                      testID="entry-photo-remove"
+                    >
+                      <MaterialCommunityIcons name="close" size={18} color={colors.error} />
+                    </TouchableOpacity>
+                  )}
+                </View>
+                {photoError && <Text style={styles.fieldError}>{photoError}</Text>}
+              </View>
+            </View>
+          )}
 
           {/* Categories Grid */}
           <View style={styles.sectionContainer}>
@@ -448,7 +526,7 @@ const styles = StyleSheet.create({
   },
   unitChip: {
     flex: 1,
-    minHeight: 36,
+    minHeight: 44,
     borderRadius: borderRadius.default,
     backgroundColor: colors.surfaceContainerLow,
     alignItems: 'center',
@@ -523,8 +601,8 @@ const styles = StyleSheet.create({
   checkboxRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    marginTop: 6,
-    minHeight: 32,
+    marginTop: 2,
+    minHeight: 44,
   },
   checkboxText: {
     fontSize: 12,
@@ -533,6 +611,48 @@ const styles = StyleSheet.create({
   },
   submitBtn: {
     marginTop: spacing.md,
+  },
+  photoRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.md,
+    marginVertical: spacing.sm,
+  },
+  photoBusy: {
+    ...StyleSheet.absoluteFillObject,
+    borderRadius: 14,
+    backgroundColor: 'rgba(15, 23, 42, 0.45)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  photoActions: {
+    flex: 1,
+  },
+  photoHint: {
+    fontSize: 12,
+    color: colors.onSurfaceVariant,
+    marginTop: -4,
+  },
+  photoBtnRow: {
+    flexDirection: 'row',
+    gap: 6,
+    marginTop: 6,
+  },
+  photoBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    minHeight: 40,
+    minWidth: 40,
+    justifyContent: 'center',
+    paddingHorizontal: 10,
+    borderRadius: borderRadius.full,
+    backgroundColor: colors.surfaceContainerLow,
+  },
+  photoBtnText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: colors.primary,
   },
   cancelBtn: {
     marginTop: spacing.xs,

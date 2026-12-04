@@ -97,26 +97,141 @@ describe('LoginScreen Component (TDD)', () => {
     expect(screen.getByText('Entrar no Sistema')).toBeTruthy();
   });
 
-  it('deve cadastrar enviando a ONG escolhida', async () => {
-    renderLogin({
-      organizations: [
-        { id: 'o1', name: 'ONG Esperança Viva' },
-        { id: 'o2', name: 'Abrigo Bom Samaritano' },
-      ],
+  it('voluntário se cadastra com o código de convite e vê o nome da ONG', async () => {
+    const onFindOrganization = jest.fn().mockResolvedValue({
+      id: 'o2',
+      name: 'Abrigo Bom Samaritano',
+      city: 'Itajaí',
+      state: 'SC',
     });
+    renderLogin({ onFindOrganization });
 
     fireEvent.press(screen.getByText('Cadastrar'));
-    fireEvent.press(screen.getByText('Abrigo Bom Samaritano'));
+    fireEvent.changeText(screen.getByTestId('invite-code'), 'ab-c 2x9');
+    expect(await screen.findByText('✓ Abrigo Bom Samaritano — Itajaí/SC')).toBeTruthy();
+    expect(onFindOrganization).toHaveBeenCalledWith('ABC2X9');
+
     fireEvent.changeText(screen.getByPlaceholderText('Ex.: Maria Oliveira'), 'Maria Oliveira');
     fillLogin('maria@ong.org', 'segredo1');
     fireEvent.press(screen.getByText('Criar Minha Conta'));
 
     await waitFor(() =>
       expect(onSignUp).toHaveBeenCalledWith(
-        { name: 'Maria Oliveira', email: 'maria@ong.org', password: 'segredo1', orgId: 'o2' },
+        { name: 'Maria Oliveira', email: 'maria@ong.org', password: 'segredo1', inviteCode: 'ABC2X9' },
         true
       )
     );
+  });
+
+  it('avisa quando o convite não existe e exige o código', async () => {
+    renderLogin({ onFindOrganization: jest.fn().mockResolvedValue(null) });
+
+    fireEvent.press(screen.getByText('Cadastrar'));
+    fireEvent.changeText(screen.getByPlaceholderText('Ex.: Maria Oliveira'), 'Maria Oliveira');
+    fillLogin('maria@ong.org', 'segredo1');
+    fireEvent.press(screen.getByText('Criar Minha Conta'));
+    expect(screen.getByText(/Digite o código de 6 caracteres/)).toBeTruthy();
+
+    fireEvent.changeText(screen.getByTestId('invite-code'), 'ZZZZZZ');
+    expect(await screen.findByText(/Código não encontrado/)).toBeTruthy();
+    expect(onSignUp).not.toHaveBeenCalled();
+  });
+
+  it('cadastra uma ONG com CNPJ em duas etapas', async () => {
+    const onSignUpOrganization = jest
+      .fn()
+      .mockResolvedValue({ user: {}, needsEmailConfirmation: false });
+    const onCheckCnpj = jest.fn().mockResolvedValueOnce(false).mockResolvedValue(true);
+    renderLogin({ onSignUpOrganization, onCheckCnpj });
+
+    fireEvent.press(screen.getByText('Cadastrar'));
+    fireEvent.press(screen.getByTestId('register-kind-organization'));
+
+    // CNPJ com dígito errado é barrado antes de consultar o servidor
+    fireEvent.changeText(screen.getByTestId('org-cnpj'), '11222333000100');
+    fireEvent.press(screen.getByTestId('org-next'));
+    expect(await screen.findByText('CNPJ inválido. Confira os dígitos.')).toBeTruthy();
+    expect(onCheckCnpj).not.toHaveBeenCalled();
+
+    fireEvent.changeText(screen.getByTestId('org-cnpj'), '11222333000181');
+    expect(screen.getByDisplayValue('11.222.333/0001-81')).toBeTruthy(); // máscara
+    fireEvent.changeText(screen.getByTestId('org-name'), 'Abrigo Bom Samaritano');
+    fireEvent.changeText(screen.getByTestId('org-legal-name'), 'Associação Bom Samaritano');
+    fireEvent.changeText(screen.getByTestId('org-phone'), '47999998888');
+    fireEvent.changeText(screen.getByTestId('org-state'), 'sc');
+    fireEvent.changeText(screen.getByTestId('org-city'), 'Itajaí');
+
+    // primeiro: CNPJ já cadastrado
+    fireEvent.press(screen.getByTestId('org-next'));
+    expect(await screen.findByText(/Já existe uma ONG cadastrada com este CNPJ/)).toBeTruthy();
+
+    fireEvent.press(screen.getByTestId('org-next'));
+    await screen.findByText('Seu nome completo');
+
+    fireEvent.changeText(screen.getByTestId('org-resp-name'), 'Maria Oliveira');
+    fireEvent.changeText(screen.getByTestId('org-resp-email'), 'maria@ong.org');
+    fireEvent.changeText(screen.getByTestId('org-resp-password'), 'segredo1');
+    fireEvent.press(screen.getByTestId('org-submit'));
+    expect(screen.getByText('Confirme que você representa a ONG.')).toBeTruthy();
+
+    fireEvent.press(screen.getByTestId('org-declare'));
+    fireEvent.press(screen.getByTestId('org-submit'));
+
+    await waitFor(() =>
+      expect(onSignUpOrganization).toHaveBeenCalledWith(
+        {
+          organization: expect.objectContaining({
+            cnpj: '11.222.333/0001-81',
+            name: 'Abrigo Bom Samaritano',
+            phone: '(47) 99999-8888',
+            state: 'SC',
+            city: 'Itajaí',
+          }),
+          responsible: { name: 'Maria Oliveira', email: 'maria@ong.org', password: 'segredo1' },
+        },
+        true
+      )
+    );
+  });
+
+  it('preenche os dados da ONG pela consulta do CNPJ', async () => {
+    const onLookupCnpj = jest.fn().mockResolvedValue({
+      legalName: 'Associação Bom Samaritano',
+      name: 'Bom Samaritano',
+      phone: '4733334444',
+      city: 'Itajaí',
+      state: 'SC',
+      active: true,
+    });
+    renderLogin({ onSignUpOrganization: jest.fn(), onCheckCnpj: jest.fn(), onLookupCnpj });
+
+    fireEvent.press(screen.getByText('Cadastrar'));
+    fireEvent.press(screen.getByTestId('register-kind-organization'));
+    fireEvent.changeText(screen.getByTestId('org-cnpj'), '11222333000181');
+    fireEvent.press(screen.getByTestId('org-lookup'));
+
+    expect(await screen.findByText(/Dados preenchidos com o cadastro da Receita/)).toBeTruthy();
+    expect(screen.getByDisplayValue('Bom Samaritano')).toBeTruthy();
+    expect(screen.getByDisplayValue('(47) 3333-4444')).toBeTruthy();
+  });
+
+  it('oferece reenviar a confirmação quando o e-mail não foi confirmado', async () => {
+    onSignIn.mockRejectedValue(
+      new Error('Confirme seu e-mail antes de entrar (verifique sua caixa de entrada e o spam).')
+    );
+    const onResendConfirmation = jest.fn().mockResolvedValue(undefined);
+    renderLogin({ onResendConfirmation });
+    fillLogin('maria@ong.org', 'segredo1');
+    fireEvent.press(screen.getByTestId('login-submit'));
+
+    fireEvent.press(await screen.findByTestId('resend-confirmation'));
+    expect(await screen.findByText(/Enviamos um novo link de confirmação/)).toBeTruthy();
+    expect(onResendConfirmation).toHaveBeenCalledWith('maria@ong.org');
+  });
+
+  it('mostra o aviso de sessão expirada', () => {
+    renderLogin({ notice: 'Sua sessão expirou. Entre novamente.' });
+    expect(screen.getByText('Sua sessão expirou. Entre novamente.')).toBeTruthy();
   });
 
   it('deve orientar a confirmar o e-mail quando o servidor exigir', async () => {
@@ -124,6 +239,7 @@ describe('LoginScreen Component (TDD)', () => {
     renderLogin();
 
     fireEvent.press(screen.getByText('Cadastrar'));
+    fireEvent.changeText(screen.getByTestId('invite-code'), 'ESPV26');
     fireEvent.changeText(screen.getByPlaceholderText('Ex.: Maria Oliveira'), 'Maria Oliveira');
     fillLogin('maria@ong.org', 'segredo1');
     fireEvent.press(screen.getByText('Criar Minha Conta'));

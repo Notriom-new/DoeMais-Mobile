@@ -4,29 +4,51 @@ import React, {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from 'react';
+import { AppState } from 'react-native';
 import * as LocalAuthentication from 'expo-local-authentication';
-import { Organization, SignUpResult, UserProfile } from '../types/auth';
+import { Organization, OrganizationPreview, SignUpResult, UserProfile } from '../types/auth';
 import { readJSON, removeKey, STORAGE_KEYS, writeJSON } from '../services/storage';
-import { Backend, BackendMode, getBackend, SignUpInput } from '../services/backend';
+import {
+  Backend,
+  BackendMode,
+  getBackend,
+  OrganizationSignUpInput,
+  SignUpInput,
+} from '../services/backend';
+
+/** Depois deste tempo em segundo plano, o app pede a biometria de novo. */
+export const RELOCK_AFTER_MS = 5 * 60 * 1000;
 
 interface AuthContextData {
   /** true depois de restaurar a sessão salva (se houver). */
   ready: boolean;
   mode: BackendMode;
   currentUser: UserProfile | null;
-  /**
-   * Sessão lembrada aguardando desbloqueio biométrico.
-   * Quando true, mostre a tela de desbloqueio em vez do app.
-   */
+  /** Sessão aguardando desbloqueio biométrico: mostre a tela de desbloqueio. */
   locked: boolean;
-  organizations: Organization[];
+  /** O aparelho tem biometria cadastrada. */
+  biometricAvailable: boolean;
+  /** O usuário ativou o desbloqueio por biometria. */
+  biometricEnabled: boolean;
+  /** Logo após o login: perguntar se quer ativar a biometria. */
+  shouldOfferBiometric: boolean;
+  setBiometricEnabled: (enabled: boolean) => Promise<void>;
+  /** Aviso para a tela de login (ex.: sessão expirada). */
+  notice: string | null;
   supportsPasswordReset: boolean;
   signIn: (email: string, password: string, rememberMe: boolean) => Promise<UserProfile>;
   signUp: (input: SignUpInput, rememberMe: boolean) => Promise<SignUpResult>;
+  signUpOrganization: (input: OrganizationSignUpInput, rememberMe: boolean) => Promise<SignUpResult>;
+  findOrganizationByInvite: (code: string) => Promise<OrganizationPreview | null>;
+  isCnpjAvailable: (cnpj: string) => Promise<boolean>;
+  getOrganization: () => Promise<Organization>;
+  regenerateInviteCode: () => Promise<string>;
   requestPasswordReset: (email: string) => Promise<void>;
   confirmPasswordReset: (email: string, code: string, newPassword: string) => Promise<UserProfile>;
+  resendConfirmation: (email: string) => Promise<void>;
   /** Pede a biometria do aparelho. Retorna true se desbloqueou. */
   unlock: () => Promise<boolean>;
   logout: () => Promise<void>;
@@ -56,78 +78,138 @@ export const AuthProvider: React.FC<{ children: React.ReactNode; backend?: Backe
   const [ready, setReady] = useState(false);
   const [currentUser, setCurrentUser] = useState<UserProfile | null>(null);
   const [locked, setLocked] = useState(false);
-  const [organizations, setOrganizations] = useState<Organization[]>([]);
+  const [biometricAvailable, setBiometricAvailable] = useState(false);
+  /** null = ainda não perguntamos. */
+  const [biometricPref, setBiometricPref] = useState<boolean | null>(null);
+  const [shouldOfferBiometric, setShouldOfferBiometric] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
 
+  const userRef = useRef(currentUser);
+  userRef.current = currentUser;
+  const signingOut = useRef(false);
+
+  // Restaura a sessão salva ao abrir o app.
   useEffect(() => {
     let cancelled = false;
     (async () => {
-      const [restored, remember, bio] = await Promise.all([
+      const [restored, remember, bio, pref] = await Promise.all([
         auth.restoreSession().catch(() => null),
         readJSON<boolean>(STORAGE_KEYS.remember),
         biometricsReady(),
+        readJSON<boolean>(STORAGE_KEYS.biometric),
       ]);
 
       let user = restored;
       if (user && remember !== true) {
         // Sessão de quem não pediu para ser lembrado: encerra ao reabrir o app.
+        signingOut.current = true;
         await auth.signOut().catch(() => undefined);
+        signingOut.current = false;
         user = null;
       }
 
       if (cancelled) return;
+      setBiometricAvailable(bio);
+      setBiometricPref(pref);
       setCurrentUser(user);
-      setLocked(Boolean(user && bio));
+      setLocked(Boolean(user && bio && pref === true));
       setReady(true);
-
-      auth
-        .listOrganizations()
-        .then((orgs) => !cancelled && setOrganizations(orgs))
-        .catch(() => undefined);
     })();
     return () => {
       cancelled = true;
     };
   }, [auth]);
 
-  const persistRemember = useCallback(async (rememberMe: boolean) => {
-    if (rememberMe) await writeJSON(STORAGE_KEYS.remember, true);
-    else await removeKey(STORAGE_KEYS.remember);
-  }, []);
+  // Sessão encerrada pelo servidor (token expirado, senha trocada em outro aparelho).
+  useEffect(
+    () =>
+      auth.onSessionEnded(() => {
+        if (signingOut.current || !userRef.current) return;
+        setCurrentUser(null);
+        setLocked(false);
+        setNotice('Sua sessão expirou. Entre novamente.');
+        removeKey(STORAGE_KEYS.remember);
+      }),
+    [auth]
+  );
+
+  // Rebloqueia quando o app volta depois de um tempo em segundo plano.
+  const backgroundSince = useRef<number | null>(null);
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state === 'background') {
+        backgroundSince.current = Date.now();
+      } else if (state === 'active') {
+        const since = backgroundSince.current;
+        backgroundSince.current = null;
+        if (
+          since !== null &&
+          Date.now() - since >= RELOCK_AFTER_MS &&
+          userRef.current &&
+          biometricAvailable &&
+          biometricPref === true
+        ) {
+          setLocked(true);
+        }
+      }
+    });
+    return () => sub.remove();
+  }, [biometricAvailable, biometricPref]);
+
+  const startSession = useCallback(
+    async (user: UserProfile, rememberMe: boolean) => {
+      if (rememberMe) await writeJSON(STORAGE_KEYS.remember, true);
+      else await removeKey(STORAGE_KEYS.remember);
+      setNotice(null);
+      setLocked(false);
+      // Só faz sentido oferecer biometria se a sessão vai ser lembrada.
+      setShouldOfferBiometric(rememberMe && biometricAvailable && biometricPref === null);
+      setCurrentUser(user);
+    },
+    [biometricAvailable, biometricPref]
+  );
 
   const signIn = useCallback(
     async (email: string, password: string, rememberMe: boolean) => {
       const user = await auth.signIn(email, password);
-      await persistRemember(rememberMe);
-      setLocked(false);
-      setCurrentUser(user);
+      await startSession(user, rememberMe);
       return user;
     },
-    [auth, persistRemember]
+    [auth, startSession]
   );
 
   const signUp = useCallback(
     async (input: SignUpInput, rememberMe: boolean) => {
       const result = await auth.signUp(input);
-      if (result.user) {
-        await persistRemember(rememberMe);
-        setLocked(false);
-        setCurrentUser(result.user);
-      }
+      if (result.user) await startSession(result.user, rememberMe);
       return result;
     },
-    [auth, persistRemember]
+    [auth, startSession]
+  );
+
+  const signUpOrganization = useCallback(
+    async (input: OrganizationSignUpInput, rememberMe: boolean) => {
+      const result = await auth.signUpOrganization(input);
+      if (result.user) await startSession(result.user, rememberMe);
+      return result;
+    },
+    [auth, startSession]
   );
 
   const confirmPasswordReset = useCallback(
     async (email: string, code: string, newPassword: string) => {
       const user = await auth.confirmPasswordReset(email, code, newPassword);
-      await persistRemember(true);
-      setLocked(false);
-      setCurrentUser(user);
+      await startSession(user, true);
       return user;
     },
-    [auth, persistRemember]
+    [auth, startSession]
   );
+
+  const setBiometricEnabled = useCallback(async (enabled: boolean) => {
+    setBiometricPref(enabled);
+    setShouldOfferBiometric(false);
+    await writeJSON(STORAGE_KEYS.biometric, enabled);
+  }, []);
 
   const unlock = useCallback(async () => {
     const result = await LocalAuthentication.authenticateAsync({
@@ -140,10 +222,27 @@ export const AuthProvider: React.FC<{ children: React.ReactNode; backend?: Backe
   }, []);
 
   const logout = useCallback(async () => {
+    signingOut.current = true;
     setCurrentUser(null);
     setLocked(false);
-    await Promise.all([auth.signOut().catch(() => undefined), removeKey(STORAGE_KEYS.remember)]);
+    setShouldOfferBiometric(false);
+    try {
+      await Promise.all([auth.signOut().catch(() => undefined), removeKey(STORAGE_KEYS.remember)]);
+    } finally {
+      signingOut.current = false;
+    }
   }, [auth]);
+
+  const requireUser = () => {
+    if (!userRef.current) throw new Error('Sessão encerrada. Entre novamente.');
+    return userRef.current;
+  };
+
+  const getOrganization = useCallback(() => auth.getOrganization(requireUser()), [auth]);
+  const regenerateInviteCode = useCallback(
+    () => auth.regenerateInviteCode(requireUser()),
+    [auth]
+  );
 
   const value = useMemo<AuthContextData>(
     () => ({
@@ -151,17 +250,29 @@ export const AuthProvider: React.FC<{ children: React.ReactNode; backend?: Backe
       mode: backend.mode,
       currentUser,
       locked,
-      organizations,
+      biometricAvailable,
+      biometricEnabled: biometricPref === true,
+      shouldOfferBiometric,
+      setBiometricEnabled,
+      notice,
       supportsPasswordReset: auth.supportsPasswordReset,
       signIn,
       signUp,
+      signUpOrganization,
+      findOrganizationByInvite: auth.findOrganizationByInvite,
+      isCnpjAvailable: auth.isCnpjAvailable,
+      getOrganization,
+      regenerateInviteCode,
       requestPasswordReset: auth.requestPasswordReset,
       confirmPasswordReset,
+      resendConfirmation: auth.resendConfirmation,
       unlock,
       logout,
     }),
-    [ready, backend.mode, currentUser, locked, organizations, auth, signIn, signUp,
-      confirmPasswordReset, unlock, logout]
+    [ready, backend.mode, currentUser, locked, biometricAvailable, biometricPref,
+      shouldOfferBiometric, setBiometricEnabled, notice, auth, signIn, signUp,
+      signUpOrganization, getOrganization, regenerateInviteCode, confirmPasswordReset, unlock,
+      logout]
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

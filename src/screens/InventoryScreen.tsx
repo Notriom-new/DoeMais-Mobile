@@ -11,9 +11,11 @@ import {
 import { colors } from '../theme/colors';
 import { spacing, borderRadius } from '../theme/spacing';
 import { Card } from '../components/Card';
-import { Badge, BadgeVariant } from '../components/Badge';
+import { Badge } from '../components/Badge';
+import { ItemImage } from '../components/ItemImage';
+import { STATUS_BADGES } from '../components/statusBadges';
 import { Button } from '../components/Button';
-import { DonationCategory, DonationItem, StockStatus } from '../types/inventory';
+import { DonationCategory, DonationItem } from '../types/inventory';
 import {
   computeMetrics,
   getItemStatus,
@@ -47,19 +49,12 @@ const CATEGORY_CHIPS: { key: string; value: DonationCategory | null; label: stri
   { key: 'medicamentos', value: 'Medicamentos', label: 'Saúde', icon: 'medical-bag' },
 ];
 
-const CATEGORY_ICONS: Record<DonationCategory, IconName> = {
-  Alimentos: 'food-apple',
-  Higiene: 'hand-wash',
-  Vestuário: 'tshirt-crew',
-  Medicamentos: 'medical-bag',
-};
+/** Filtro por situação, ativado ao tocar nos quadros de métricas. */
+type StatusFilter = 'low' | 'expiring' | null;
 
-const STATUS_BADGES: Record<StockStatus, { label: string; variant: BadgeVariant }> = {
-  NORMAL: { label: 'Normal', variant: 'normal' },
-  LOW: { label: 'Estoque Baixo', variant: 'low' },
-  EXPIRING: { label: 'Vencendo', variant: 'expiring' },
-  EXPIRED: { label: 'Vencido', variant: 'expired' },
-  OUT_OF_STOCK: { label: 'Sem estoque', variant: 'neutral' },
+const STATUS_FILTER_LABELS: Record<Exclude<StatusFilter, null>, string> = {
+  low: 'Estoque baixo',
+  expiring: 'Vencendo ou vencidos',
 };
 
 const SORT_CYCLE: SortMode[] = ['expiration', 'name', 'quantity'];
@@ -76,6 +71,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
   const [sortMode, setSortMode] = useState<SortMode>('expiration');
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>(null);
 
   const metrics = useMemo(() => computeMetrics(items), [items]);
 
@@ -90,11 +86,19 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
         normalizeText(item.name).includes(query) ||
         normalizeText(item.location ?? '').includes(query) ||
         normalizeText(item.source ?? '').includes(query);
-      return matchesCategory && matchesSearch;
+      const status = getItemStatus(item);
+      const matchesStatus =
+        statusFilter === null ||
+        (statusFilter === 'low' && status === 'LOW') ||
+        (statusFilter === 'expiring' && (status === 'EXPIRING' || status === 'EXPIRED'));
+      return matchesCategory && matchesSearch && matchesStatus;
     });
 
     return sortItems(filtered, sortMode);
-  }, [items, selectedCategory, searchQuery, sortMode]);
+  }, [items, selectedCategory, searchQuery, sortMode, statusFilter]);
+
+  const toggleStatus = (next: Exclude<StatusFilter, null>) =>
+    setStatusFilter((current) => (current === next ? null : next));
 
   const cycleSort = () => {
     const next = SORT_CYCLE[(SORT_CYCLE.indexOf(sortMode) + 1) % SORT_CYCLE.length];
@@ -149,7 +153,15 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
               <Text style={styles.bentoSubtext}>em estoque</Text>
             </View>
 
-            <View style={[styles.bentoBox, styles.bentoBoxAmber]}>
+            <TouchableOpacity
+              style={[styles.bentoBox, styles.bentoBoxAmber, statusFilter === 'low' && styles.bentoActiveAmber]}
+              onPress={() => toggleStatus('low')}
+              activeOpacity={0.7}
+              testID="metric-low-btn"
+              accessibilityRole="button"
+              accessibilityState={{ selected: statusFilter === 'low' }}
+              accessibilityLabel={`${metrics.lowStockCount} itens com estoque baixo. Toque para filtrar.`}
+            >
               <View style={styles.bentoLabelRow}>
                 <MaterialCommunityIcons name="alert-outline" size={14} color={colors.tertiary} />
                 <Text style={styles.bentoLabelAmber}>Baixo</Text>
@@ -158,9 +170,17 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                 {metrics.lowStockCount}
               </Text>
               <Text style={styles.bentoSubtextAmber}>itens críticos</Text>
-            </View>
+            </TouchableOpacity>
 
-            <View style={[styles.bentoBox, styles.bentoBoxRed]}>
+            <TouchableOpacity
+              style={[styles.bentoBox, styles.bentoBoxRed, statusFilter === 'expiring' && styles.bentoActiveRed]}
+              onPress={() => toggleStatus('expiring')}
+              activeOpacity={0.7}
+              testID="metric-expiring-btn"
+              accessibilityRole="button"
+              accessibilityState={{ selected: statusFilter === 'expiring' }}
+              accessibilityLabel={`${metrics.expiringCount} itens vencendo. Toque para filtrar.`}
+            >
               <View style={styles.bentoLabelRow}>
                 <MaterialCommunityIcons name="calendar-alert" size={14} color={colors.error} />
                 <Text style={styles.bentoLabelRed}>Vencendo</Text>
@@ -173,7 +193,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                   ? `+${metrics.expiredCount} vencido${metrics.expiredCount > 1 ? 's' : ''}`
                   : 'em 7 dias'}
               </Text>
-            </View>
+            </TouchableOpacity>
           </View>
 
           {(onNavigateEntry || onNavigateExit) && (
@@ -214,7 +234,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
             />
             {searchQuery.length > 0 && (
               <TouchableOpacity
-                style={styles.barcodeBtn}
+                style={styles.clearBtn}
                 onPress={() => setSearchQuery('')}
                 accessibilityLabel="Limpar busca"
               >
@@ -256,6 +276,20 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
           })}
         </ScrollView>
 
+        {statusFilter && (
+          <TouchableOpacity
+            style={styles.activeFilter}
+            onPress={() => setStatusFilter(null)}
+            testID="status-filter-clear"
+            accessibilityRole="button"
+            accessibilityLabel={`Remover filtro ${STATUS_FILTER_LABELS[statusFilter]}`}
+          >
+            <MaterialCommunityIcons name="filter-variant" size={16} color={colors.primary} />
+            <Text style={styles.activeFilterText}>Filtro: {STATUS_FILTER_LABELS[statusFilter]}</Text>
+            <MaterialCommunityIcons name="close-circle" size={16} color={colors.primary} />
+          </TouchableOpacity>
+        )}
+
         {/* Inventory Items Header */}
         <View style={styles.listHeaderRow}>
           <View style={styles.listHeaderLeft}>
@@ -285,17 +319,18 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
               <CardWrapper
                 key={item.id}
                 testID={`item-card-${item.id}`}
-                {...(onSelectItem ? { onPress: () => onSelectItem(item), activeOpacity: 0.8 } : {})}
+                {...(onSelectItem
+                  ? {
+                      onPress: () => onSelectItem(item),
+                      activeOpacity: 0.8,
+                      accessibilityRole: 'button' as const,
+                      accessibilityHint: 'Abre os detalhes do item',
+                    }
+                  : {})}
               >
                 <Card style={styles.itemCard}>
                   <View style={styles.itemCardTop}>
-                    <View style={styles.itemCardIconCircle}>
-                      <MaterialCommunityIcons
-                        name={CATEGORY_ICONS[item.category] ?? 'package-variant'}
-                        size={24}
-                        color={colors.primary}
-                      />
-                    </View>
+                    <ItemImage item={item} size={52} style={styles.itemCardImage} />
 
                     <View style={styles.itemCardInfo}>
                       <Text style={styles.itemCardTitle} numberOfLines={2}>
@@ -412,6 +447,9 @@ const styles = StyleSheet.create({
     flex: 1,
     borderRadius: borderRadius.default,
     padding: spacing.sm,
+    // Borda transparente reservada: ao ativar o filtro o quadro não "pula".
+    borderWidth: 1.5,
+    borderColor: 'transparent',
   },
   bentoBoxNeutral: {
     backgroundColor: colors.surfaceContainerLow,
@@ -489,8 +527,36 @@ const styles = StyleSheet.create({
     fontSize: 13,
     color: colors.onSurface,
   },
-  barcodeBtn: {
-    padding: 4,
+  clearBtn: {
+    width: 44,
+    height: 44,
+    marginRight: -12,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  bentoActiveAmber: {
+    borderWidth: 1.5,
+    borderColor: colors.tertiary,
+  },
+  bentoActiveRed: {
+    borderWidth: 1.5,
+    borderColor: colors.error,
+  },
+  activeFilter: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    alignSelf: 'flex-start',
+    gap: 6,
+    minHeight: 36,
+    paddingHorizontal: 12,
+    borderRadius: borderRadius.full,
+    backgroundColor: 'rgba(16, 185, 129, 0.1)',
+    marginBottom: spacing.sm,
+  },
+  activeFilterText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: colors.primary,
   },
   chipsScroll: {
     marginBottom: spacing.md,
@@ -501,9 +567,10 @@ const styles = StyleSheet.create({
   chipButton: {
     flexDirection: 'row',
     alignItems: 'center',
+    minHeight: 40,
     backgroundColor: colors.surfaceContainerLowest,
     borderRadius: borderRadius.full,
-    paddingHorizontal: 12,
+    paddingHorizontal: 14,
     paddingVertical: 8,
     borderWidth: 1,
     borderColor: colors.surfaceContainerHigh,
@@ -551,6 +618,8 @@ const styles = StyleSheet.create({
   sortBtn: {
     flexDirection: 'row',
     alignItems: 'center',
+    minHeight: 44,
+    paddingLeft: 12,
   },
   sortBtnText: {
     fontSize: 12,
@@ -568,14 +637,8 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
   },
-  itemCardIconCircle: {
-    width: 44,
-    height: 44,
-    borderRadius: borderRadius.md,
-    backgroundColor: colors.surfaceContainerLow,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginRight: 10,
+  itemCardImage: {
+    marginRight: 12,
   },
   itemCardInfo: {
     flex: 1,

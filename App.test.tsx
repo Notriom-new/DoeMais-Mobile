@@ -146,6 +146,7 @@ describe('App Integration (TDD)', () => {
       success: false,
       error: 'user_cancel',
     });
+    await AsyncStorage.setItem('@doemais/biometric/v1', 'true'); // usuário ativou
 
     renderApp();
     expect(await screen.findByText('Olá, Helena!')).toBeTruthy();
@@ -166,4 +167,96 @@ describe('App Integration (TDD)', () => {
 
     expect(await screen.findByText('Acesse sua conta')).toBeTruthy();
   });
+it('ficha do item leva à saída já com o item escolhido', async () => {
+    renderApp();
+    await login();
+
+    fireEvent.press(screen.getByTestId('item-card-item-2'));
+    expect(await screen.findByTestId('item-detail')).toBeTruthy();
+    fireEvent.press(screen.getByTestId('item-detail-exit'));
+
+    expect(await screen.findByText('Registrar Saída / Distribuição')).toBeTruthy();
+    fireEvent.press(screen.getByText('5'));
+    fireEvent.changeText(screen.getByPlaceholderText(/Nome, família ou instituição/), 'Família Lima');
+    fireEvent.press(screen.getByText('Confirmar Distribuição'));
+
+    expect(await screen.findByText(/Saída registrada: −5 .* de Leite Integral/)).toBeTruthy();
+  });
+
+  it('tocar no quadro "vencendo" filtra a lista e o chip limpa o filtro', async () => {
+    renderApp();
+    await login();
+
+    fireEvent.press(screen.getByTestId('metric-expiring-btn'));
+    expect(await screen.findByText(/^Filtro:/)).toBeTruthy();
+    expect(screen.queryByTestId('item-card-item-1')).toBeNull(); // arroz vence em 60 dias
+    expect(screen.getByTestId('item-card-item-2')).toBeTruthy(); // leite vence em 4 dias
+
+    fireEvent.press(screen.getByTestId('status-filter-clear'));
+    expect(await screen.findByTestId('item-card-item-1')).toBeTruthy();
+  });
+
+  it('oferece a biometria após o login quando o aparelho tem suporte', async () => {
+    jest.mocked(LocalAuthentication.hasHardwareAsync).mockResolvedValue(true);
+    jest.mocked(LocalAuthentication.isEnrolledAsync).mockResolvedValue(true);
+    renderApp();
+    await login(true);
+
+    expect(await screen.findByText('Entrar com biometria?')).toBeTruthy();
+    fireEvent.press(screen.getByTestId('confirm-ok'));
+    await waitFor(async () =>
+      expect(await AsyncStorage.getItem('@doemais/biometric/v1')).toBe('true')
+    );
+  });
+
+  it('coordenação vê o código de convite da ONG no perfil', async () => {
+    renderApp();
+    await login();
+
+    fireEvent.press(screen.getByTestId('header-profile-button'));
+    expect(await screen.findByTestId('org-invite-code')).toBeTruthy();
+    expect(screen.getByTestId('org-invite-code')).toHaveTextContent('ESPV26');
+    expect(screen.getByText('CNPJ 11.222.333/0001-81')).toBeTruthy();
+  });
+
+  it('cadastra uma ONG nova com CNPJ e entra como coordenação com estoque vazio', async () => {
+    renderApp();
+    fireEvent.press(await screen.findByText('Cadastrar'));
+    fireEvent.press(screen.getByTestId('register-kind-organization'));
+
+    fireEvent.changeText(screen.getByTestId('org-cnpj'), '12ABC34501DE35');
+    fireEvent.changeText(screen.getByTestId('org-name'), 'Abrigo Bom Samaritano');
+    fireEvent.changeText(screen.getByTestId('org-legal-name'), 'Associação Bom Samaritano');
+    fireEvent.changeText(screen.getByTestId('org-phone'), '47999998888');
+    fireEvent.changeText(screen.getByTestId('org-state'), 'SC');
+    fireEvent.changeText(screen.getByTestId('org-city'), 'Itajaí');
+    fireEvent.press(screen.getByTestId('org-next'));
+
+    fireEvent.changeText(await screen.findByTestId('org-resp-name'), 'Maria Oliveira');
+    fireEvent.changeText(screen.getByTestId('org-resp-email'), 'maria@bomsamaritano.org');
+    fireEvent.changeText(screen.getByTestId('org-resp-password'), 'segredo123');
+    fireEvent.press(screen.getByTestId('org-declare'));
+    fireEvent.press(screen.getByTestId('org-submit'));
+
+    expect(await screen.findByText('Inventário Central')).toBeTruthy();
+    expect(screen.getAllByText('Abrigo Bom Samaritano').length).toBeGreaterThan(0);
+    expect(screen.queryByTestId('item-card-item-1')).toBeNull();
+    expect(screen.getByTestId('metric-total')).toHaveTextContent('0');
+  });
+
+  it('voluntário entra na ONG demo com o código de convite', async () => {
+    renderApp();
+    fireEvent.press(await screen.findByText('Cadastrar'));
+
+    fireEvent.changeText(screen.getByTestId('invite-code'), 'espv26');
+    expect(await screen.findByText(/✓ ONG Esperança Viva/)).toBeTruthy();
+    fireEvent.changeText(screen.getByPlaceholderText('Ex.: Maria Oliveira'), 'João Voluntário');
+    fireEvent.changeText(screen.getByPlaceholderText('coordenador@esperancaviva.org'), 'joao@gmail.com');
+    fireEvent.changeText(screen.getByPlaceholderText('••••••••••••'), 'segredo123');
+    fireEvent.press(screen.getByTestId('login-submit'));
+
+    expect(await screen.findByText('Inventário Central')).toBeTruthy();
+    expect(screen.getByTestId('item-card-item-1')).toBeTruthy(); // vê o estoque da ONG
+  });
 });
+

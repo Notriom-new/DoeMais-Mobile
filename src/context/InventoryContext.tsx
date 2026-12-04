@@ -36,6 +36,8 @@ interface InventoryContextData {
   /** Desfaz (estorna) uma movimentação recente do próprio usuário. */
   undoMovement: (movementId: string) => Promise<UndoResult>;
   canUndo: (movement: StockMovement) => boolean;
+  /** Troca (ou remove, com null) a foto de um item. */
+  setItemImage: (itemId: string, image: string | null) => Promise<DonationItem>;
 }
 
 const EMPTY: InventorySnapshot = { items: [], movements: [] };
@@ -169,6 +171,15 @@ export const InventoryProvider: React.FC<{ children: React.ReactNode; backend?: 
     [inventory]
   );
 
+  const setItemImage = useCallback(
+    async (itemId: string, image: string | null) => {
+      const item = await inventory.setItemImage(requireUser(), itemId, image);
+      setState((prev) => ({ ...prev, items: upsertItem(prev.items, item) }));
+      return item;
+    },
+    [inventory]
+  );
+
   const canUndo = useCallback(
     (movement: StockMovement) => !offline && canUndoRule(movement, currentUser?.id),
     [currentUser, offline]
@@ -186,8 +197,10 @@ export const InventoryProvider: React.FC<{ children: React.ReactNode; backend?: 
       dispatchItem,
       undoMovement,
       canUndo,
+      setItemImage,
     }),
-    [ready, state, offline, refreshing, refresh, addItem, dispatchItem, undoMovement, canUndo]
+    [ready, state, offline, refreshing, refresh, addItem, dispatchItem, undoMovement, canUndo,
+      setItemImage]
   );
 
   return <InventoryContext.Provider value={value}>{children}</InventoryContext.Provider>;

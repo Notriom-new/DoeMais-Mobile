@@ -22,7 +22,11 @@
         "foregroundImage": "./assets/adaptive-icon.png",
         "backgroundColor": "#10B981"
       },
-      "permissions": []
+      "permissions": [
+        "android.permission.CAMERA",
+        "android.permission.USE_BIOMETRIC"
+      ],
+      "softwareKeyboardLayoutMode": "resize"
     },
     "web": {
       "favicon": "./assets/favicon.png"
@@ -34,6 +38,14 @@
         "expo-local-authentication",
         {
           "faceIDPermission": "Permitir que o DoeMais use o Face ID para entrar rapidamente na sua conta."
+        }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Permitir que o DoeMais acesse suas fotos para adicionar a imagem de um item doado.",
+          "cameraPermission": "Permitir que o DoeMais use a câmera para fotografar os itens doados.",
+          "microphonePermission": false
         }
       ]
     ],

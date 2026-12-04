@@ -1,5 +1,7 @@
-import React from 'react';
-import { View, Text, StyleSheet, ScrollView, TouchableOpacity } from 'react-native';
+import React, { useEffect, useState } from 'react';
+import { View, Text, StyleSheet, ScrollView, TouchableOpacity, Switch } from 'react-native';
+import { OrganizationCard } from '../components/OrganizationCard';
+import { Organization } from '../types/auth';
 import { colors } from '../theme/colors';
 import { spacing, borderRadius } from '../theme/spacing';
 import { Card } from '../components/Card';
@@ -18,7 +20,15 @@ export interface ProfileScreenProps {
   syncMode?: 'local' | 'supabase';
   canUndo?: (movement: StockMovement) => boolean;
   onUndo?: (movement: StockMovement) => void;
+  /** Dados da ONG (null enquanto carrega; ausente = não exibir). */
+  organization?: Organization | null;
+  onRegenerateInvite?: () => Promise<void>;
+  /** Desbloqueio por biometria (só aparece se o aparelho suportar). */
+  biometric?: { enabled: boolean; onChange: (enabled: boolean) => void };
 }
+
+/** A janela de "Desfazer" vence com o tempo: re-renderiza periodicamente. */
+const UNDO_REFRESH_MS = 30_000;
 
 const ROLE_LABELS: Record<UserProfile['role'], string> = {
   ADMIN: 'Administrador',
@@ -44,8 +54,16 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
   syncMode = 'local',
   canUndo,
   onUndo,
+  organization,
+  onRegenerateInvite,
+  biometric,
 }) => {
   const { confirm } = useFeedback();
+  const [, setTick] = useState(0);
+  useEffect(() => {
+    const id = setInterval(() => setTick((t) => t + 1), UNDO_REFRESH_MS);
+    return () => clearInterval(id);
+  }, []);
 
   const confirmLogout = async () => {
     const ok = await confirm({
@@ -86,7 +104,33 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
                 : 'Modo offline: dados salvos só neste aparelho'}
             </Text>
           </View>
+
+          {biometric && (
+            <View style={styles.bioRow}>
+              <MaterialCommunityIcons name="fingerprint" size={22} color={colors.primary} />
+              <View style={styles.bioText}>
+                <Text style={styles.bioTitle}>Desbloquear com biometria</Text>
+                <Text style={styles.bioDesc}>Pede digital ou rosto ao abrir o app.</Text>
+              </View>
+              <Switch
+                value={biometric.enabled}
+                onValueChange={biometric.onChange}
+                trackColor={{ true: colors.primaryContainer, false: colors.surfaceContainerHigh }}
+                thumbColor={colors.surfaceContainerLowest}
+                accessibilityLabel="Desbloquear com biometria"
+                testID="biometric-switch"
+              />
+            </View>
+          )}
         </Card>
+
+        {organization !== undefined && (
+          <OrganizationCard
+            organization={organization}
+            canManage={user.role !== 'VOLUNTEER'}
+            onRegenerateInvite={onRegenerateInvite}
+          />
+        )}
 
         {/* Recent Movements Audit */}
         <Card style={styles.auditCard}>
@@ -361,5 +405,27 @@ const styles = StyleSheet.create({
   },
   logoutBtn: {
     marginTop: spacing.sm,
+  },
+  bioRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    alignSelf: 'stretch',
+    gap: 10,
+    marginTop: spacing.md,
+    paddingTop: spacing.md,
+    borderTopWidth: 1,
+    borderTopColor: colors.surfaceContainerHigh,
+  },
+  bioText: {
+    flex: 1,
+  },
+  bioTitle: {
+    fontSize: 14,
+    fontWeight: '600',
+    color: colors.onSurface,
+  },
+  bioDesc: {
+    fontSize: 12,
+    color: colors.onSurfaceVariant,
   },
 });
